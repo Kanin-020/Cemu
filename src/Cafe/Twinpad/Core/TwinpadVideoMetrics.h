@@ -17,6 +17,9 @@ namespace twinpad_video_metrics
 {
 
 constexpr uint64_t kReportIntervalMs = 5'000;
+// CR-147: cadencia del refresco de detalles del HUD (backend, resoluciones).
+// La ventana de 5 s sigue siendo la del log `[TwinpadPerf]`.
+constexpr uint64_t kHudRefreshIntervalMs = 1'000;
 // CR-053: las rafagas de eventos no deben dominar la ventana; mas alla
 // del tope el contador se recorta al reportarlo.
 constexpr uint64_t kReportCountCap = 100000;
@@ -41,6 +44,11 @@ public:
 	// Devuelve falso si la ventana no vence todavia este tick.
 	bool FlushIfDue(FlushResult& out);
 
+	// CR-147: descarta la ventana en curso y reinicia su reloj. Se llama al
+	// recrear el encoder (dimensiones, bitrate, preferencia HW o fallback) para
+	// que las etapas que acompana a `hw` describan solo el backend vigente.
+	void RestartWindow();
+
 private:
 	std::array<std::atomic<uint64_t>, static_cast<size_t>(TwinpadVideoMetricStage::COUNT)> m_stageCounts{};
 	std::array<std::atomic<uint64_t>, static_cast<size_t>(TwinpadVideoMetricStage::COUNT)> m_stageNanoseconds{};
@@ -49,5 +57,18 @@ private:
 	std::atomic<uint64_t> m_lastLogMs{};
 	std::mutex m_mutex;
 };
+
+// CR-147: reloj comun (steady_clock) de ventana y refresco del HUD.
+uint64_t NowMs();
+
+// CR-147: linea `video_stage_stats` del HUD — detalles vivos (backend y
+// resoluciones) con las etapas/eventos de la ultima ventana cerrada. Unica
+// construccion de la linea (SPEC-002 R26).
+std::string BuildStatsLine(uint64_t windowMs, bool hardwareActive, uint16_t inputWidth,
+	uint16_t inputHeight, uint16_t outputWidth, uint16_t outputHeight, const std::string& stagesJson,
+	const std::string& eventsJson);
+
+// CR-147: true si toca reenviar los detalles del HUD (>= 1 s desde el ultimo).
+bool HudRefreshDue(uint64_t nowMs, uint64_t lastSentMs);
 
 } // namespace twinpad_video_metrics

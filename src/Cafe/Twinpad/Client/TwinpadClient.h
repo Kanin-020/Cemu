@@ -227,6 +227,12 @@ class TwinpadClient
 
 	// Encoder / pipeline helpers ------------------------------------------------
 	void FlushVideoMetricsIfDue();
+	//! CR-147: encola la linea `video_stage_stats` del HUD con los detalles
+	//! vivos y las etapas/eventos de la ultima ventana cerrada.
+	void SendVideoStageStatsLine();
+	//! CR-147: reinicia la ventana de metricas al recrear el encoder, para que
+	//! las etapas y `hw` de una misma linea describan el mismo backend.
+	void RestartVideoMetricsWindow();
 	//! Common motion state reset for disconnect/reconnect paths (CR-045).
 	void ResetInputMotionState();
 
@@ -346,6 +352,11 @@ class TwinpadClient
 	std::unique_ptr<twinpad_mic_channel::TwinpadMicChannel> m_micChannel;
 	std::unique_ptr<twinpad_keyboard_channel::TwinpadKeyboardChannel> m_keyboardChannel;
 	std::unique_ptr<twinpad_video_metrics::TwinpadVideoMetrics> m_videoMetrics;
+	// CR-147: ultima linea del HUD enviada (ms) y etapas/eventos de la ultima
+	// ventana cerrada; solo las toca el hilo del FrameLoop.
+	uint64_t m_lastHudSentMs = 0;
+	std::string m_hudStagesJson;
+	std::string m_hudEventsJson;
 };
 
 // CR-105: la cadencia que abre el encoder es, en h264_vaapi, el presupuesto

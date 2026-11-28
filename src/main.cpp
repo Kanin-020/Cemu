@@ -170,6 +170,7 @@ void TwinpadClient_keyboard_test();
 void TwinpadAmiiboChannel_test();
 void TwinpadClient_h264_encoder_test();
 void TwinpadClient_hardware_encoder_test();
+void TwinpadClient_hud_line_test(); // CR-147 (TEST-0258)
 void TwinpadClient_drc_scale_test();
 void TwinpadClient_cadence_test();
 void TwinpadCameraDecoder_camera_frame_test();
@@ -193,6 +194,7 @@ void UnitTests()
 	TwinpadAmiiboChannel_test();
 	TwinpadClient_h264_encoder_test();
 	TwinpadClient_hardware_encoder_test();
+	TwinpadClient_hud_line_test();
 	TwinpadClient_drc_scale_test();
 	TwinpadClient_cadence_test();
 	TwinpadCameraDecoder_camera_frame_test();

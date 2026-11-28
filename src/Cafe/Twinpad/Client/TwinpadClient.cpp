@@ -190,58 +190,70 @@ void TwinpadClient::RecordVideoEvent(TwinpadVideoMetricEvent event)
 	m_videoMetrics->RecordEvent(event);
 }
 
+void TwinpadClient::RestartVideoMetricsWindow()
+{
+	// CR-147: el encoder se recrea por dimensiones, bitrate, preferencia de
+	// hardware o fallback a CPU. La ventana arranca de cero para que las
+	// etapas de la linea del HUD y `hw` describan el mismo backend.
+	m_videoMetrics->RestartWindow();
+	m_hudStagesJson.clear();
+	m_hudEventsJson.clear();
+}
+
+void TwinpadClient::SendVideoStageStatsLine()
+{
+	// CR-053: la linea viaja por el canal primario y el server solo la reenvia
+	// a la sesion con este juego seleccionado. Telemetria: nunca bloquea al
+	// encoder ni desplaza video — CR-147 sube la cadencia a 1 s y la cola solo
+	// tiene 4 posiciones con drop-old, asi que con la cola llena se descarta
+	// ESTA linea (el refresco siguiente repone los datos) en vez de un AU.
+	if (!m_connected.load(std::memory_order_relaxed) || m_primarySocket < 0)
+		return;
+	// CR-147: detalles vivos — backend vigente y resoluciones de entrada
+	// (fuente del juego, pre-escala) y de salida (post-escala). 0 = sin fuente.
+	const std::string statsLine = twinpad_video_metrics::BuildStatsLine(
+		twinpad_video_metrics::kReportIntervalMs, IsHardwareEncoderActive(), m_lastSourceWidth,
+		m_lastSourceHeight, m_lastFrameWidth, m_lastFrameHeight, m_hudStagesJson, m_hudEventsJson);
+	{
+		std::scoped_lock lock(m_videoSendQueueMutex);
+		if (m_videoSendQueue.size() >= kVideoSendQueueMaxLines)
+			return; // video por delante: esta linea se pierde, no un frame
+		TwinpadQueuedAu stats;
+		stats.ndjsonLine = statsLine;
+		m_videoSendQueue.push_back(std::move(stats));
+	}
+	m_videoSendQueueChanged.notify_one();
+}
+
 void TwinpadClient::FlushVideoMetricsIfDue()
 {
-	// Ventana de 5 s: la MISMA pasada de exchange alimenta el log de Cemu y
-	// la linea `video_stage_stats` del HUD (modulo TwinpadVideoMetrics).
+	// Ventana de 5 s del log `[TwinpadPerf]` (CR-053); la MISMA pasada de
+	// exchange alimenta el log y las etapas que el HUD reutiliza hasta la
+	// ventana siguiente.
 	twinpad_video_metrics::FlushResult result;
-	if (!m_videoMetrics->FlushIfDue(result))
-		return;
-	cemuLog_log(LogType::Force, "{}", result.summary);
-
-	// CR-053: la ventana cae también al HUD del teléfono vía
-	// `video_stage_stats` por el canal primario; el server solo la reenvía
-	// a la sesión con este juego seleccionado. Telemetría: si la cola
-	// está al tope se descarta la línea MÁS VIEJA (la ventana de 5 s
-	// siguiente repone los datos; nunca bloquea el encode).
-	if (m_connected.load(std::memory_order_relaxed) && m_primarySocket >= 0)
+	const bool windowClosed = m_videoMetrics->FlushIfDue(result);
+	if (windowClosed)
 	{
-		// CR-075: diagnóstico del HUD — backend del encoder activo y resoluciones
-		// de entrada (fuente del juego, pre-escala) y de salida (post-escala,
-		// lo que viaja por el stream). 0 = sin fuente de video en la ventana.
-		const bool hardwareActive = IsHardwareEncoderActive();
-		std::string statsLine = "{\"type\":\"video_stage_stats\",";
-		statsLine += "\"window_ms\":" + std::to_string(twinpad_video_metrics::kReportIntervalMs);
-		statsLine += ",\"hw\":" + std::string(hardwareActive ? "true" : "false");
-		statsLine += ",\"in_w\":" + std::to_string(m_lastSourceWidth);
-		statsLine += ",\"in_h\":" + std::to_string(m_lastSourceHeight);
-		statsLine += ",\"out_w\":" + std::to_string(m_lastFrameWidth);
-		statsLine += ",\"out_h\":" + std::to_string(m_lastFrameHeight);
-		statsLine += ",\"stages\":[]";
-		if (!result.stagesJson.empty())
-			statsLine.insert(statsLine.size() - 1, result.stagesJson);
-		statsLine += ",\"events\":[]";
-		if (!result.eventsJson.empty())
-			statsLine.insert(statsLine.size() - 1, result.eventsJson);
-		statsLine += '}';
-		{
-			std::scoped_lock lock(m_videoSendQueueMutex);
-			if (m_videoSendQueue.size() == kVideoSendQueueMaxLines)
-				m_videoSendQueue.pop_front();
-			TwinpadQueuedAu stats;
-			stats.ndjsonLine = std::move(statsLine);
-			m_videoSendQueue.push_back(std::move(stats));
-		}
-		m_videoSendQueueChanged.notify_one();
+		cemuLog_log(LogType::Force, "{}", result.summary);
+		m_hudStagesJson = result.stagesJson;
+		m_hudEventsJson = result.eventsJson;
+
+		// Telemetria CR-035 sin throttle: tasas crudas por ventana que reporta
+		// el canal mic (accepted/consume/reject/drop/toggles/cola). Abrir la
+		// brecha accepted vs consume delata feed corto o drain doble.
+		const std::string micSummary
+			= m_micChannel->BuildPerfSummary(twinpad_video_metrics::kReportIntervalMs);
+		if (!micSummary.empty())
+			cemuLog_log(LogType::Force, "{}", micSummary);
 	}
 
-	// Telemetría CR-035 sin throttle: tasas crudas por ventana que reporta
-	// el canal mic (accepted/consume/reject/drop/toggles/cola). Abrir la
-	// brecha accepted vs consume delata feed corto o drain doble.
-	const std::string micSummary
-		= m_micChannel->BuildPerfSummary(twinpad_video_metrics::kReportIntervalMs);
-	if (!micSummary.empty())
-		cemuLog_log(LogType::Force, "{}", micSummary);
+	// CR-147: el HUD no espera a la ventana — los detalles se reenvian cada
+	// <=1 s (y al cerrar cada ventana) con las etapas de la ultima cerrada.
+	const uint64_t nowMs = twinpad_video_metrics::NowMs();
+	if (!windowClosed && !twinpad_video_metrics::HudRefreshDue(nowMs, m_lastHudSentMs))
+		return;
+	m_lastHudSentMs = nowMs;
+	SendVideoStageStatsLine();
 }
 
 // --- Instrumentacion del video (CR-051/CR-027/CR-030) ------------------------

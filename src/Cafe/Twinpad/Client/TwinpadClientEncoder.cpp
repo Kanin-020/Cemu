@@ -80,6 +80,7 @@ void TwinpadClient::ResetVideoEncoder()
 	m_forceNextIdr = true;
 	m_lastIdrTimestampUs = 0;
 	m_encoderEpochUs = 0;
+	RestartVideoMetricsWindow(); // CR-147: el HUD arranca con el backend nuevo.
 }
 
 bool TwinpadClient::EncodeGamePadFrame(
@@ -170,6 +171,9 @@ bool TwinpadClient::EncodeGamePadFrame(
 		m_encoderEpochUs = nowUs;
 		m_lastEncoderRecreateUs = nowUs;
 		m_cadenceDriftFrames = 0;
+		// CR-147: dimensiones, bitrate o preferencia nuevas (o el encoder
+		// recien creado) abren ventana de metricas limpia.
+		RestartVideoMetricsWindow();
 	}
 
 	// CR-043: conversión RGB8→YUV acelerada (SSSE3 con fallback escalar
@@ -218,6 +222,10 @@ bool TwinpadClient::EncodeGamePadFrame(
 		m_lastIdrTimestampUs = 0;
 		m_encoderEpochUs = nowUs;
 		forceIdr = true;
+		// CR-147: el fallback abre ventana nueva; si no, la etapa
+		// `hardware_encoder` de la ventana anterior seguiria acompanando a un
+		// `hw=false` y el HUD se contradiria.
+		RestartVideoMetricsWindow();
 		cemuLog_log(LogType::Force, "[TwinpadVideo] hardware encoder violated the H.264 contract; falling back to OpenH264 CPU");
 		return true;
 	};

@@ -1,6 +1,7 @@
 #include "Common/precompiled.h"
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
 #include "Cafe/Twinpad/Channels/TwinpadKeyboardChannel.h"
+#include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 
@@ -143,6 +144,8 @@ H264ParameterSets InspectAnnexB(const std::vector<uint8_t>& bytes)
 }
 }
 
+void TwinpadClient_hud_line_test(); // CR-147 (TEST-0258)
+
 void TwinpadClient_h264_encoder_test()
 {
 	// TEST-073 — verifies SPEC-003/006: real OpenH264 access units carry Annex B SPS/PPS and IDR metadata.
@@ -232,6 +235,32 @@ void TwinpadClient_hardware_encoder_test()
 	cemu_assert_debug(disabledEncoded);
 	cemu_assert_debug(!client.IsHardwareEncoderActive());
 	client.ResetVideoEncoder();
+}
+
+// TEST-0258 — verifies SPEC-002 R26 / DES-004 §7.5 (CR-147): la linea
+// `video_stage_stats` del HUD se compone en un solo lugar con los detalles
+// vivos y las etapas de la ultima ventana cerrada, y los detalles se reenvian
+// cada <=1 s en vez de esperar la ventana de 5 s del log.
+void TwinpadClient_hud_line_test()
+{
+	using namespace twinpad_video_metrics;
+	cemu_assert_debug(HudRefreshDue(1000, 0)); // primer envio de la sesion
+	cemu_assert_debug(!HudRefreshDue(1999, 1000));
+	cemu_assert_debug(HudRefreshDue(2000, 1000));
+	cemu_assert_debug(!HudRefreshDue(999, 1000)); // reloj no monotono: no dispara
+
+	const std::string stages =
+		"{\"stage\":\"hardware_encoder\",\"count\":60,\"avg_us\":900,\"max_us\":1500}";
+	cemu_assert_debug(BuildStatsLine(kReportIntervalMs, true, 854, 480, 1280, 720, stages, "")
+		== "{\"type\":\"video_stage_stats\",\"window_ms\":5000,\"hw\":true,\"in_w\":854,"
+		   "\"in_h\":480,\"out_w\":1280,\"out_h\":720,\"stages\":[{\"stage\":"
+		   "\"hardware_encoder\",\"count\":60,\"avg_us\":900,\"max_us\":1500}],"
+		   "\"events\":[]}");
+	// Sin backend hardware ni fuente de video (Plugin sin datos todavia): la
+	// linea sigue siendo valida para el peor caso, con arreglos vacios.
+	cemu_assert_debug(BuildStatsLine(kReportIntervalMs, false, 0, 0, 0, 0, "", "")
+		== "{\"type\":\"video_stage_stats\",\"window_ms\":5000,\"hw\":false,\"in_w\":0,"
+		   "\"in_h\":0,\"out_w\":0,\"out_h\":0,\"stages\":[],\"events\":[]}");
 }
 
 // TEST-096 — verifies SPEC-006 (CR-034): camera_frame is accepted only as 320x240 with

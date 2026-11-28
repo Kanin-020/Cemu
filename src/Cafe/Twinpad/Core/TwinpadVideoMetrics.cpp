@@ -8,6 +8,51 @@
 namespace twinpad_video_metrics
 {
 
+uint64_t NowMs()
+{
+	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+bool HudRefreshDue(uint64_t nowMs, uint64_t lastSentMs)
+{
+	if (lastSentMs == 0)
+		return true;
+	if (nowMs < lastSentMs)
+		return false;
+	return nowMs - lastSentMs >= kHudRefreshIntervalMs;
+}
+
+std::string BuildStatsLine(uint64_t windowMs, bool hardwareActive, uint16_t inputWidth,
+	uint16_t inputHeight, uint16_t outputWidth, uint16_t outputHeight, const std::string& stagesJson,
+	const std::string& eventsJson)
+{
+	std::string line = "{\"type\":\"video_stage_stats\",";
+	line += "\"window_ms\":" + std::to_string(windowMs);
+	line += ",\"hw\":" + std::string(hardwareActive ? "true" : "false");
+	line += ",\"in_w\":" + std::to_string(inputWidth);
+	line += ",\"in_h\":" + std::to_string(inputHeight);
+	line += ",\"out_w\":" + std::to_string(outputWidth);
+	line += ",\"out_h\":" + std::to_string(outputHeight);
+	line += ",\"stages\":[" + stagesJson + "]";
+	line += ",\"events\":[" + eventsJson + "]";
+	line += '}';
+	return line;
+}
+
+void TwinpadVideoMetrics::RestartWindow()
+{
+	for (size_t index = 0; index < m_stageCounts.size(); ++index)
+	{
+		m_stageCounts[index].store(0, std::memory_order_relaxed);
+		m_stageNanoseconds[index].store(0, std::memory_order_relaxed);
+		m_stageMaxNanoseconds[index].store(0, std::memory_order_relaxed);
+	}
+	for (auto& count : m_eventCounts)
+		count.store(0, std::memory_order_relaxed);
+	m_lastLogMs.store(NowMs(), std::memory_order_relaxed);
+}
+
 void TwinpadVideoMetrics::RecordStage(TwinpadVideoMetricStage stage, uint64_t elapsedNanoseconds)
 {
 	const size_t index = static_cast<size_t>(stage);
@@ -27,8 +72,7 @@ void TwinpadVideoMetrics::RecordEvent(TwinpadVideoMetricEvent event)
 
 bool TwinpadVideoMetrics::FlushIfDue(FlushResult& out)
 {
-	const uint64_t nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-		std::chrono::steady_clock::now().time_since_epoch()).count());
+	const uint64_t nowMs = NowMs();
 	uint64_t previousMs = m_lastLogMs.load(std::memory_order_relaxed);
 	if (nowMs - previousMs < kReportIntervalMs
 		|| !m_lastLogMs.compare_exchange_strong(previousMs, nowMs, std::memory_order_relaxed))

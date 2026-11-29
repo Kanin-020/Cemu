@@ -666,6 +666,15 @@ bool swkbd_hasKeyboardInputHook()
 	return swkbdInternalState != NULL && swkbdInternalState->isActive;
 }
 
+// CR-165: con Twinpad conectado el texto del form llega completo por
+// `keyboard_input` (update desde el IME del teléfono); alimentarlo también con
+// las teclas del PC duplicaba caracteres. Sin Twinpad el overlay local sigue
+// editándose como siempre.
+bool swkbd_localKeyboardInputAllowed()
+{
+	return swkbd_hasKeyboardInputHook() && !TwinpadClient::Instance().IsConnected();
+}
+
 void swkbd_finishInput()
 {
 	swkbdInternalState->decideButtonWasPressed = true; // currently we always accept the input

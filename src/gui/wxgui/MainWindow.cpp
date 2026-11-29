@@ -1583,7 +1583,8 @@ void MainWindow::OnKeyDown(wxKeyEvent& event)
 
 void MainWindow::OnChar(wxKeyEvent& event)
 {
-	if (swkbd_hasKeyboardInputHook())
+	// CR-165: sin Twinpad; con Twinpad el form lo edita el IME del teléfono.
+	if (swkbd_localKeyboardInputAllowed())
 		swkbd_keyInput(event.GetUnicodeKey());
 
 	// event.Skip();

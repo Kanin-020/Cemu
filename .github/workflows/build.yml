@@ -128,84 +128,89 @@ jobs:
         name: cemu-appimage-${{ matrix.arch }}
         path: artifacts
 
-# Windows y macOS deshabilitados: Twinpad solo es compatible con Linux x86_64.
-#   build-windows:
-#     runs-on: windows-2022
-#     steps:
-#     - name: "Checkout repo"
-#       uses: actions/checkout@v6
-#       with:
-#         submodules: "recursive"
-#
-#     - name: Setup release mode parameters
-#       run: |
-#         echo "BUILD_MODE=release" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
-#         echo "BUILD_FLAGS=" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
-#         echo "Build mode is release"
-#
-#     - name: Setup build flags for version
-#       if: ${{ inputs.next_version_major != '' }}
-#       run: |
-#         echo "[INFO] Version ${{ inputs.next_version_major }}.${{ inputs.next_version_minor }}"
-#         echo "BUILD_FLAGS=${{ env.BUILD_FLAGS }} -DEMULATOR_VERSION_MAJOR=${{ inputs.next_version_major }} -DEMULATOR_VERSION_MINOR=${{ inputs.next_version_minor }}" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
-#
-#     - name: "Setup cmake"
-#       uses: jwlawson/actions-setup-cmake@v2
-#       with:
-#         cmake-version: '3.29.0'
-#
-#     - name: "Bootstrap vcpkg"
-#       run: |
-#         ./dependencies/vcpkg/bootstrap-vcpkg.bat
-#
-#     - name: 'Setup NuGet Credentials for vcpkg'
-#       shell: 'bash'
-#       run: |
-#         `./dependencies/vcpkg/vcpkg.exe fetch nuget | tail -n 1` \
-#         sources add \
-#         -source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
-#         -storepasswordincleartext \
-#         -name "GitHub" \
-#         -username "${{ github.repository_owner }}" \
-#         -password "${{ secrets.GITHUB_TOKEN }}"
-#         `./dependencies/vcpkg/vcpkg.exe fetch nuget | tail -n 1` \
-#         setapikey "${{ secrets.GITHUB_TOKEN }}" \
-#         -source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json"
-#
-#     - name: "cmake"
-#       run: |
-#         mkdir -p build
-#         cd build
-#         echo "[INFO] BUILD_FLAGS: ${{ env.BUILD_FLAGS }}"
-#         echo "[INFO] BUILD_MODE: ${{ env.BUILD_MODE }}"
-#         cmake .. ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DVCPKG_INSTALL_OPTIONS="--clean-after-build"
-#
-#     - name: "Build Cemu"
-#       run: |
-#         cd build
-#         cmake --build . --config ${{ env.BUILD_MODE }}
-#
-#     - name: Prepare artifact
-#       run: Rename-Item bin/Cemu_release.exe Cemu.exe
-#
-#     - name: Build NSIS Installer
-#       shell: cmd
-#       run: |
-#         cd src\resource
-#         makensis /DPRODUCT_VERSION=${{ inputs.next_version_major }}.${{ inputs.next_version_minor }} installer.nsi
-#
-#     - name: Upload artifact
-#       uses: actions/upload-artifact@v6
-#       with:
-#         name: cemu-bin-windows-x64
-#         path: ./bin/Cemu.exe
-#
-#     - name: Upload NSIS Installer
-#       uses: actions/upload-artifact@v6
-#       with:
-#         name: cemu-installer-windows-x64
-#         path: ./src/resource/cemu-${{ inputs.next_version_major }}.${{ inputs.next_version_minor }}-windows-x64-installer.exe
-#
+# CI de Windows del adaptador Twinpad (CR-169): build + instalador NSIS.
+  build-windows:
+    runs-on: windows-2022
+    steps:
+    - name: "Checkout repo"
+      uses: actions/checkout@v6
+      with:
+        submodules: "recursive"
+
+    - name: Setup release mode parameters
+      run: |
+        echo "BUILD_MODE=release" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
+        echo "BUILD_FLAGS=" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
+        echo "Build mode is release"
+
+    - name: Setup build flags for version
+      if: ${{ inputs.next_version_major != '' }}
+      run: |
+        echo "[INFO] Version ${{ inputs.next_version_major }}.${{ inputs.next_version_minor }}"
+        echo "BUILD_FLAGS=${{ env.BUILD_FLAGS }} -DEMULATOR_VERSION_MAJOR=${{ inputs.next_version_major }} -DEMULATOR_VERSION_MINOR=${{ inputs.next_version_minor }}" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: "Setup cmake"
+      uses: jwlawson/actions-setup-cmake@v2
+      with:
+        cmake-version: '3.29.0'
+
+    - name: "Bootstrap vcpkg"
+      run: |
+        ./dependencies/vcpkg/bootstrap-vcpkg.bat
+
+    - name: 'Setup NuGet Credentials for vcpkg'
+      shell: 'bash'
+      run: |
+        `./dependencies/vcpkg/vcpkg.exe fetch nuget | tail -n 1` \
+        sources add \
+        -source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
+        -storepasswordincleartext \
+        -name "GitHub" \
+        -username "${{ github.repository_owner }}" \
+        -password "${{ secrets.GITHUB_TOKEN }}"
+        `./dependencies/vcpkg/vcpkg.exe fetch nuget | tail -n 1` \
+        setapikey "${{ secrets.GITHUB_TOKEN }}" \
+        -source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json"
+
+    - name: "cmake"
+      run: |
+        mkdir -p build
+        cd build
+        echo "[INFO] BUILD_FLAGS: ${{ env.BUILD_FLAGS }}"
+        echo "[INFO] BUILD_MODE: ${{ env.BUILD_MODE }}"
+        cmake .. ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DVCPKG_INSTALL_OPTIONS="--clean-after-build" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /PDBALTPATH:Cemu.pdb"
+
+    - name: "Build Cemu"
+      run: |
+        cd build
+        cmake --build . --config ${{ env.BUILD_MODE }}
+
+    - name: Prepare artifact
+      run: |
+        Rename-Item bin/Cemu_release.exe Cemu.exe
+        Rename-Item bin/Cemu_release.pdb Cemu.pdb
+
+    - name: Build NSIS Installer
+      shell: cmd
+      run: |
+        cd src\resource
+        makensis /DPRODUCT_VERSION=${{ inputs.next_version_major }}.${{ inputs.next_version_minor }} installer.nsi
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v6
+      with:
+        name: cemu-bin-windows-x64
+        path: |
+          ./bin/Cemu.exe
+          ./bin/Cemu.pdb
+
+    - name: Upload NSIS Installer
+      uses: actions/upload-artifact@v6
+      with:
+        name: cemu-installer-windows-x64
+        path: ./src/resource/cemu-${{ inputs.next_version_major }}.${{ inputs.next_version_minor }}-windows-x64-installer.exe
+
+# macOS deshabilitado: los hosts PC de Twinpad son Windows y Linux (SPEC-006 §3).
 #   build-macos:
 #     runs-on: macos-15
 #     strategy:

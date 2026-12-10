@@ -157,6 +157,16 @@ std::optional<TwinpadInputState> ParseInputReport(const rapidjson::Value& docume
 	state.touchX = static_cast<uint16_t>(touchX);
 	state.touchY = static_cast<uint16_t>(touchY);
 	state.touchPressed = document["touch_pressed"].GetBool();
+	if (document.HasMember("player"))
+	{
+		if (!document["player"].IsUint())
+			return std::nullopt;
+		const uint32_t player = document["player"].GetUint();
+		// CR-174: el wire admite 1..10; Cemu solo aplica VPAD 0/1.
+		if (player < 1 || player > 10)
+			return std::nullopt;
+		state.player = static_cast<uint8_t>(player);
+	}
 
 	if (document.HasMember("motion"))
 	{
@@ -168,7 +178,7 @@ std::optional<TwinpadInputState> ParseInputReport(const rapidjson::Value& docume
 			if (name != "type" && name != "seq" && name != "stick_lx" && name != "stick_ly"
 				&& name != "stick_rx" && name != "stick_ry" && name != "dpad" && name != "buttons"
 				&& name != "trigger_l2" && name != "trigger_r2" && name != "touch_x" && name != "touch_y"
-				&& name != "touch_pressed")
+				&& name != "touch_pressed" && name != "player")
 				return std::nullopt;
 		}
 		const auto& motion = document["motion"];
@@ -475,7 +485,7 @@ void TwinpadClient::InputLoop()
 					{
 						// CR-106: nueva sesión de input; el siguiente input_report define el estado.
 						std::scoped_lock lock(m_inputMutex);
-						m_hasInputSeq = false;
+						m_hasInputSeq = {};
 					}
 					else if (document.IsObject() && document.HasMember("type") && document["type"].IsString()
 						&& std::string_view(document["type"].GetString()) == "camera_frame")
@@ -508,17 +518,25 @@ void TwinpadClient::InputLoop()
 					if (report)
 					{
 						std::scoped_lock lock(m_inputMutex);
-						if (!m_hasInputSeq || report->seq > m_inputState.seq)
+						if (report->player > m_inputStates.size())
+							continue;
+						const size_t playerIndex = report->player - 1;
+						if (!m_hasInputSeq[playerIndex]
+							|| report->seq > m_inputStates[playerIndex].seq)
 						{
-							m_inputState = *report;
-							m_gyroMonitorState = *report;
-							m_hasGyroMonitorState = report->motionValid;
-							m_hasInputSeq = true;
+							m_inputStates[playerIndex] = *report;
+							if (report->player == 1)
+							{
+								m_gyroMonitorState = *report;
+								m_hasGyroMonitorState = report->motionValid;
+							}
+							m_hasInputSeq[playerIndex] = true;
 							// CR-045: cada muestra con motion valido se encola para el
 							// drenaje por frame del VPAD (sin drop de muestras intermedias).
 							if (report->motionValid)
 							{
 								TwinpadMotionSample pending{};
+								pending.player = report->player;
 								pending.timestampUs = report->motionTimestampUs;
 								pending.seq = report->seq;
 								pending.accel = report->accel;

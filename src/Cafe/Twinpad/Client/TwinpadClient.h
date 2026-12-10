@@ -2,6 +2,7 @@
 
 #include "Cafe/Twinpad/Core/TwinpadTypes.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -108,6 +109,12 @@ class TwinpadClient
 	//! Rumble pattern -> phone haptics (CR-033); length 0 stops the motor.
 	void PublishRumble(const uint8_t* pattern, uint8_t length);
 
+	// --- Announce ---------------------------------------------------------------
+	//! Canonical `game_announce` of the primary channel (SPEC-006 §4). CR-178:
+	//! declares `input_consumption` so the host does not mirror the inputs in
+	//! the virtual DualSense (SPEC-004 §8.4).
+	static std::string AnnounceLine();
+
 	// --- Camera / mic / keyboard demands ----------------------------------------
 	// Store + forward the current demand to the host; safe pre-connect. The
 	// static `*RequestLine` builders keep one canonical NDJSON shape per
@@ -124,8 +131,10 @@ class TwinpadClient
 
 	// --- HLE consumers (game threads poll; nothing blocks) -----------------------
 	// --- Input (VPAD) ------------------------------------------------------------
-	//! Latest input state snapshot. 0.2 s stale window for motion (CR-045).
+	//! Latest input state snapshot of Player 1. 0.2 s stale window for motion (CR-045).
 	TwinpadInputState GetInputState() const;
+	//! CR-174: snapshot of one Twinpad player (1 = VPAD 0, 2 = VPAD 1).
+	TwinpadInputState GetInputState(uint8_t player) const;
 	//! Gyro monitor's activity state from the same input (CR-045).
 	bool HasFreshMotionInput() const;
 	TwinpadFusedMotionState GetFusedMotionState() const;
@@ -133,6 +142,8 @@ class TwinpadClient
 	void SetFusedMotionState(const TwinpadFusedMotionState& state);
 	//! Drains this frame's pending motion samples (CR-045, one call per frame).
 	std::vector<TwinpadMotionSample> DrainPendingMotionSamples();
+	//! CR-174: drains only the samples of one player.
+	std::vector<TwinpadMotionSample> DrainPendingMotionSamples(uint8_t player);
 	//! TwinpadGyroMonitor activity demand; enabled while the game polls motion.
 	static void SetGyroMonitorEnabled(bool enabled) { Instance().m_gyroMonitorEnabled.store(enabled); }
 	bool IsGyroMonitorEnabled() const { return m_gyroMonitorEnabled.load(); }
@@ -271,7 +282,9 @@ class TwinpadClient
 	// Input state --------------------------------------------------------------
 	// CR-045: la cola motion vive con el resto del estado de input.
 	mutable std::mutex m_inputMutex;
-	TwinpadInputState m_inputState;
+	// CR-174: un estado y una serie `seq` por jugador (VPAD 0/1).
+	std::array<TwinpadInputState, 2> m_inputStates{};
+	std::array<bool, 2> m_hasInputSeq{};
 	std::vector<TwinpadMotionSample> m_pendingMotionSamples;
 	TwinpadInputState m_gyroMonitorState;
 	TwinpadFusedMotionState m_fusedMotionState;
@@ -279,7 +292,6 @@ class TwinpadClient
 	bool m_hasFreshMotionInput = false;
 	bool m_hasMotionTimestamp = false;
 	uint64_t m_lastMotionTimestampUs = 0;
-	bool m_hasInputSeq = false;
 	bool m_hasGyroMonitorState = false;
 
 	// Camera / mic / keyboard demand state -------------------------------------

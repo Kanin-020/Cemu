@@ -50,8 +50,11 @@ enum ControllerVPADMapping2 : uint32
 
 void VPADController::VPADRead(VPADStatus_t& status, const BtnRepeat& repeat)
 {
-	const bool twinpadInput = player_index() == 0 && TwinpadClient::Instance().IsConnected();
-	const TwinpadInputState twinpadState = twinpadInput ? TwinpadClient::Instance().GetInputState() : TwinpadInputState{};
+	// CR-174: los dos VPAD (0/1) reciben cada uno su jugador Twinpad.
+	const bool twinpadInput = player_index() < 2 && TwinpadClient::Instance().IsConnected();
+	const TwinpadInputState twinpadState = twinpadInput
+		? TwinpadClient::Instance().GetInputState(static_cast<uint8_t>(player_index() + 1))
+		: TwinpadInputState{};
 	m_mic_active = false;
 	m_screen_active = false;
 	if (twinpadInput)
@@ -331,7 +334,7 @@ void VPADController::update_motion(VPADStatus_t& status, const TwinpadInputState
 		m_has_last_twinpad_motion_sample = false;
 		m_last_twinpad_motion_timestamp_us = 0;
 		// CR-045: sin señal fresca las muestras encoladas son viejas; se descartan.
-		TwinpadClient::Instance().DrainPendingMotionSamples();
+		TwinpadClient::Instance().DrainPendingMotionSamples(static_cast<uint8_t>(player_index() + 1));
 		TwinpadClient::Instance().SetFusedMotionState(TwinpadFusedMotionState{});
 		return;
 	}
@@ -340,7 +343,8 @@ void VPADController::update_motion(VPADStatus_t& status, const TwinpadInputState
 	// su propio Δt (positivo y ≤200 ms, como antes). Así el juego no pierde las
 	// muestras intermedias de un giro rápido (tirones). El estado `input` es el
 	// reporte vigente y solo entra como fallback sin cola.
-	std::vector<TwinpadMotionSample> samples = TwinpadClient::Instance().DrainPendingMotionSamples();
+	std::vector<TwinpadMotionSample> samples = TwinpadClient::Instance().DrainPendingMotionSamples(
+		static_cast<uint8_t>(player_index() + 1));
 	if (samples.empty())
 	{
 		TwinpadMotionSample fallback{};

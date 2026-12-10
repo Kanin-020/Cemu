@@ -4,9 +4,11 @@
 
 std::vector<std::shared_ptr<ControllerBase>> TwinpadControllerProvider::get_controllers()
 {
-	// The phone pad is a single device. It is always listed so it can be selected in the
-	// input settings; raw_state() returns an empty state while the client is not linked.
+	// CR-174: un dispositivo por jugador (1 y 2). Siempre listados para poder
+	// seleccionarlos; raw_state() devuelve vacío mientras el cliente no está
+	// vinculado.
 	std::vector<std::shared_ptr<ControllerBase>> result;
 	result.emplace_back(std::make_shared<TwinpadController>(0));
+	result.emplace_back(std::make_shared<TwinpadController>(1));
 	return result;
 }

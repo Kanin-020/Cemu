@@ -22,7 +22,9 @@ ControllerState TwinpadController::raw_state()
 	if (!is_connected())
 		return result;
 
-	const TwinpadInputState input = TwinpadClient::Instance().GetInputState();
+	// CR-174: cada dispositivo del proveedor representa un jugador Twinpad.
+	const TwinpadInputState input =
+		TwinpadClient::Instance().GetInputState(static_cast<uint8_t>(m_index + 1));
 
 	// Same button order as VPADController::apply_twinpad_input (A,B,X,Y,L,R,
 	// stick L, stick R, +, -) so the mapping matches the Wii U Gamepad.

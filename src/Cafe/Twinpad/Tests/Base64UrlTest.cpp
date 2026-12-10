@@ -330,6 +330,18 @@ void TwinpadClient_camera_request_test()
 	cemu_assert_debug(TwinpadClient::Instance().m_cameraDemandOn.load() == false);
 }
 
+// TEST-0289 — verifies SPEC-006 §7 (CR-178): el anuncio de Cemu declara
+// `input_consumption` —su adaptador aplica el `input_report` al VPAD— para que
+// el Servidor no lo espeje en el DualSense virtual (SPEC-004 §8.4, CR-177), y
+// sigue siendo una única línea NDJSON con su `game_id` y las demás
+// capabilities.
+void TwinpadClient_announce_test()
+{
+	const std::string announce = TwinpadClient::AnnounceLine();
+	cemu_assert_debug(announce == R"announce({"type":"game_announce","game_id":"cemu","game_name":"Cemu (experimental)","capabilities":["second_screen","audio","input_consumption"]})announce");
+	cemu_assert_debug(announce.find('\n') == std::string::npos);
+}
+
 // TEST-0103 — verifies SPEC-006 (CR-035): the microphone demand has exactly two
 // canonical wire lines, wire `mic_chunk` is strictly validated (sample/byte
 // coherence), it enqueues FIFO as host-order s16 and a warm queue feeds

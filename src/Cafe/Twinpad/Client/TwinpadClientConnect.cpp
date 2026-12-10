@@ -196,6 +196,15 @@ void TwinpadClient::SetTitleActive(bool active)
 	}
 }
 
+std::string TwinpadClient::AnnounceLine()
+{
+	// CR-178: `input_consumption` declara que este adaptador aplica el
+	// `input_report` al VPAD (SPEC-006 §7 R12); el Servidor deja entonces de
+	// espejarlo en el DualSense virtual (SPEC-004 §8.4, CR-177).
+	return "{\"type\":\"game_announce\",\"game_id\":\"cemu\",\"game_name\":\"Cemu (experimental)\","
+		"\"capabilities\":[\"second_screen\",\"audio\",\"input_consumption\"]}";
+}
+
 bool TwinpadClient::ConnectPrimary()
 {
 #if BOOST_OS_WINDOWS
@@ -218,7 +227,7 @@ bool TwinpadClient::ConnectPrimary()
 		return false;
 	}
 	SetNonBlocking(static_cast<ClientSocketHandle>(m_primarySocket));
-	const std::string announce = "{\"type\":\"game_announce\",\"game_id\":\"cemu\",\"game_name\":\"Cemu (experimental)\",\"capabilities\":[\"second_screen\",\"audio\"]}";
+	const std::string announce = AnnounceLine();
 	if (!SendLine(m_primarySocket, announce))
 	{
 		CloseSocketHandle(static_cast<ClientSocketHandle>(m_primarySocket));

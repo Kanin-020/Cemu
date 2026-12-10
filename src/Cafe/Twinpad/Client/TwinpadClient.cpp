@@ -296,8 +296,15 @@ void TwinpadClient::SetCaptureResolution(uint32_t width, uint32_t height) // CR-
 
 TwinpadInputState TwinpadClient::GetInputState() const
 {
+	return GetInputState(1);
+}
+
+TwinpadInputState TwinpadClient::GetInputState(uint8_t player) const
+{
 	std::scoped_lock lock(m_inputMutex);
-	return m_inputState;
+	if (player < 1 || player > m_inputStates.size())
+		return TwinpadInputState{};
+	return m_inputStates[player - 1];
 }
 
 TwinpadInputState TwinpadClient::GetGyroMonitorState() const
@@ -337,13 +344,34 @@ std::vector<TwinpadMotionSample> TwinpadClient::DrainPendingMotionSamples()
 	return pending;
 }
 
+std::vector<TwinpadMotionSample> TwinpadClient::DrainPendingMotionSamples(uint8_t player)
+{
+	std::vector<TwinpadMotionSample> pending;
+	{
+		std::scoped_lock lock(m_inputMutex);
+		auto& queue = m_pendingMotionSamples;
+		for (auto it = queue.begin(); it != queue.end();)
+		{
+			if (it->player == player)
+			{
+				pending.push_back(*it);
+				it = queue.erase(it);
+			}
+			else
+				++it;
+		}
+	}
+	return pending;
+}
+
 // CR-045: reset común del estado de motion para los tres caminos (desconexión
 // del input loop, reconexión y CancelConnectionRequest); sustituye el bloque
 // repetido tres veces del monolito original.
 void TwinpadClient::ResetInputMotionState()
 {
 	std::scoped_lock lock(m_inputMutex);
-	m_inputState = TwinpadInputState{};
+	m_inputStates = {};
+	m_hasInputSeq = {};
 	m_pendingMotionSamples.clear();
 	m_gyroMonitorState = TwinpadInputState{};
 	m_fusedMotionState = TwinpadFusedMotionState{};
@@ -351,6 +379,5 @@ void TwinpadClient::ResetInputMotionState()
 	m_hasFreshMotionInput = false;
 	m_hasMotionTimestamp = false;
 	m_lastMotionTimestampUs = 0;
-	m_hasInputSeq = false;
 	m_hasGyroMonitorState = false;
 }

@@ -65,6 +65,7 @@ struct TwinpadQueuedAu
 
 struct TwinpadInputState
 {
+	uint8_t player{1}; // CR-174: 1..2 en Cemu (VPAD 0/1)
 	uint32_t seq{};
 	int8_t stickLx{}, stickLy{}, stickRx{}, stickRy{};
 	uint8_t dpad{8}, triggerL2{}, triggerR2{};
@@ -94,6 +95,7 @@ struct TwinpadFusedMotionState
 // mapeo a unidades Cemu se aplica en el drenaje, no en la encolada.
 struct TwinpadMotionSample
 {
+	uint8_t player{1};
 	uint64_t timestampUs{};
 	uint32_t seq{};
 	std::array<float, 3> accel{};

@@ -165,6 +165,7 @@ void TwinpadMotionQueue_test();
 void TwinpadGyroMonitor_test();
 void TwinpadClient_base64url_test();
 void TwinpadClient_camera_request_test();
+void TwinpadClient_announce_test(); // CR-178 (TEST-0289)
 void TwinpadClient_mic_test();
 void TwinpadClient_keyboard_test();
 void TwinpadAmiiboChannel_test();
@@ -189,6 +190,7 @@ void UnitTests()
 	TwinpadGyroMonitor_test();
 	TwinpadClient_base64url_test();
 	TwinpadClient_camera_request_test();
+	TwinpadClient_announce_test();
 	TwinpadClient_mic_test();
 	TwinpadClient_keyboard_test();
 	TwinpadAmiiboChannel_test();

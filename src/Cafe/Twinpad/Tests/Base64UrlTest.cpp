@@ -3,6 +3,7 @@
 #include "Cafe/Twinpad/Channels/TwinpadKeyboardChannel.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
+#include "Cafe/Twinpad/Video/TwinpadYuvConvert.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 
 #include <initializer_list>
@@ -328,6 +329,34 @@ void TwinpadClient_camera_request_test()
 	cemu_assert_debug(TwinpadClient::Instance().m_cameraDemandOn.load() == true);
 	TwinpadClient::Instance().PublishCameraRequest(false);
 	cemu_assert_debug(TwinpadClient::Instance().m_cameraDemandOn.load() == false);
+}
+
+// TEST-0290 (CR-179): la resolución de `video_config` es un marco de calidad;
+// el contenido se encuadra con su relación de aspecto y barras negras, y el
+// frame codificado mide exactamente el marco pedido.
+void TwinpadYuv_fit_test()
+{
+	// 4:3 dentro de 16:9 -> pillarbox 1440x1080 centrado.
+	const auto pillar = twinpad_yuv::FitPreservingAspect(256, 192, 1920, 1080);
+	cemu_assert_debug(pillar.width == 1440 && pillar.height == 1080);
+	cemu_assert_debug(pillar.x == 240 && pillar.y == 0);
+	// 2:3 (DS apilado) dentro de 16:9 -> conserva la forma.
+	const auto tall = twinpad_yuv::FitPreservingAspect(256, 384, 1920, 1080);
+	cemu_assert_debug(tall.width == 720 && tall.height == 1080 && tall.x == 600);
+	// 21:9 dentro de 16:9 -> letterbox con bandas.
+	const auto wide = twinpad_yuv::FitPreservingAspect(2560, 1080, 1920, 1080);
+	cemu_assert_debug(wide.width == 1920 && wide.height == 810 && wide.y == 135);
+	// 4x2 rojo dentro de un marco 4x4: contenido en la fila 1, barras negras.
+	std::vector<uint8_t> source(4 * 2 * 3, 0);
+	for (size_t pixel = 0; pixel < 8; ++pixel)
+		source[pixel * 3] = 255;
+	const auto frame = twinpad_yuv::ScaleRgbPreservingAspect(source, 4, 2, 4, 4);
+	cemu_assert_debug(frame.size() == 4 * 4 * 3);
+	cemu_assert_debug(frame[0] == 0 && frame[1] == 0 && frame[2] == 0);
+	cemu_assert_debug(frame[(1 * 4 + 0) * 3] == 255);
+	cemu_assert_debug(frame[(3 * 4 + 0) * 3] == 0);
+	// Marco igual a la fuente: se devuelve la entrada intacta (nativa).
+	cemu_assert_debug(twinpad_yuv::ScaleRgbPreservingAspect(source, 4, 2, 4, 2) == source);
 }
 
 // TEST-0289 — verifies SPEC-006 §7 (CR-178): el anuncio de Cemu declara

@@ -23,6 +23,27 @@ uint8_t SrgbToRgb(uint8_t value);
 std::vector<uint8_t> ScaleRgb(const std::vector<uint8_t>& rgb, uint16_t width,
 	uint16_t height, uint16_t targetWidth, uint16_t targetHeight);
 
+// CR-179: rectangulo del contenido dentro del marco de emision `video_config`.
+struct FitRect
+{
+	uint16_t width;
+	uint16_t height;
+	uint16_t x;
+	uint16_t y;
+};
+
+// CR-179: mayor rectangulo con la relacion de aspecto de `src` que cabe
+// centrado en `target` (aritmetica entera; lados pares para YUV 4:2:0).
+FitRect FitPreservingAspect(uint16_t srcWidth, uint16_t srcHeight,
+	uint16_t targetWidth, uint16_t targetHeight);
+
+// CR-179: la resolucion de `video_config` es un presupuesto de calidad, no la
+// geometria del contenido: escala el frame al rectangulo fit y rellena el
+// resto del marco con negro opaco, sin deformar. Devuelve un buffer de
+// targetWidth*targetHeight*3 (vacio si el tamano de entrada no cuadra).
+std::vector<uint8_t> ScaleRgbPreservingAspect(const std::vector<uint8_t>& rgb,
+	uint16_t width, uint16_t height, uint16_t targetWidth, uint16_t targetHeight);
+
 // CR-043: conversion RGB8->YUV (I420/NV12) acelerada con SSSE3 cuando el CPU
 // lo soporta (runtime dispatch); sin soporte usa el fallback escalar con el
 // mismo resultado bit exacto que la original.

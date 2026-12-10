@@ -300,6 +300,59 @@ std::vector<uint8_t> ScaleRgb(const std::vector<uint8_t>& rgb, uint16_t width, u
 	return target;
 }
 
+FitRect FitPreservingAspect(uint16_t srcWidth, uint16_t srcHeight,
+	uint16_t targetWidth, uint16_t targetHeight)
+{
+	if (!srcWidth || !srcHeight || !targetWidth || !targetHeight)
+		return {0, 0, 0, 0};
+	uint32_t width = targetWidth;
+	uint32_t height = targetHeight;
+	// Productos en 64 bits: 3840x2160 cabe en 32 bits, pero un panel mayor no.
+	if (static_cast<uint64_t>(srcWidth) * targetHeight <= static_cast<uint64_t>(srcHeight) * targetWidth)
+	{
+		// Fuente mas estrecha que el marco: pillarbox, manda la altura.
+		width = static_cast<uint32_t>(static_cast<uint64_t>(srcWidth) * targetHeight / srcHeight);
+	}
+	else
+	{
+		// Fuente mas ancha que el marco: letterbox, manda el ancho.
+		height = static_cast<uint32_t>(static_cast<uint64_t>(srcHeight) * targetWidth / srcWidth);
+	}
+	width = std::clamp<uint32_t>(width, 2, targetWidth) & ~1u;
+	height = std::clamp<uint32_t>(height, 2, targetHeight) & ~1u;
+	return {static_cast<uint16_t>(width), static_cast<uint16_t>(height),
+		static_cast<uint16_t>((targetWidth - width) / 2), static_cast<uint16_t>((targetHeight - height) / 2)};
+}
+
+std::vector<uint8_t> ScaleRgbPreservingAspect(const std::vector<uint8_t>& rgb,
+	uint16_t width, uint16_t height, uint16_t targetWidth, uint16_t targetHeight)
+{
+	if (!width || !height || !targetWidth || !targetHeight || rgb.size() != static_cast<size_t>(width) * height * 3)
+		return {};
+	if (targetWidth == width && targetHeight == height)
+		return rgb;
+	const FitRect fit = FitPreservingAspect(width, height, targetWidth, targetHeight);
+	// Marco negro opaco; el contenido va centrado con su relacion de aspecto.
+	std::vector<uint8_t> target(static_cast<size_t>(targetWidth) * targetHeight * 3, 0);
+	if (!fit.width || !fit.height)
+		return target;
+	for (uint32_t fitY = 0; fitY < fit.height; ++fitY)
+	{
+		const size_t sourceY = std::min<size_t>(height - 1, static_cast<size_t>(fitY) * height / fit.height);
+		for (uint32_t fitX = 0; fitX < fit.width; ++fitX)
+		{
+			const size_t sourceX = std::min<size_t>(width - 1, static_cast<size_t>(fitX) * width / fit.width);
+			const size_t source = (sourceY * width + sourceX) * 3;
+			const size_t destination =
+				((static_cast<size_t>(fit.y + fitY)) * targetWidth + fit.x + fitX) * 3;
+			target[destination] = rgb[source];
+			target[destination + 1] = rgb[source + 1];
+			target[destination + 2] = rgb[source + 2];
+		}
+	}
+	return target;
+}
+
 void ConvertRgbToYuv(const uint8_t* rgb, int width, int height, bool nv12, std::vector<uint8_t>& dst)
 {
 	dst.resize(static_cast<size_t>(width) * height * 3 / 2);

@@ -166,6 +166,7 @@ void TwinpadGyroMonitor_test();
 void TwinpadClient_base64url_test();
 void TwinpadClient_camera_request_test();
 void TwinpadClient_announce_test(); // CR-178 (TEST-0289)
+void TwinpadYuv_fit_test(); // CR-179 (TEST-0290)
 void TwinpadClient_mic_test();
 void TwinpadClient_keyboard_test();
 void TwinpadAmiiboChannel_test();
@@ -191,6 +192,7 @@ void UnitTests()
 	TwinpadClient_base64url_test();
 	TwinpadClient_camera_request_test();
 	TwinpadClient_announce_test();
+	TwinpadYuv_fit_test();
 	TwinpadClient_mic_test();
 	TwinpadClient_keyboard_test();
 	TwinpadAmiiboChannel_test();

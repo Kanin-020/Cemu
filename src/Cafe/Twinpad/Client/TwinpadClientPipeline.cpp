@@ -231,8 +231,10 @@ void TwinpadClient::FrameLoop()
 		// (formato,w,h) con TWINPAD_CAPTURE_DUMP_DIR definida; evidencia para
 		// el fix de color (canal/gamma/pitch) sin tocar la ruta de producción.
 		TwinpadCaptureDump(frameData, width, height, format);
-		// CR-030/CR-074: aplicar la resolución de emisión del GamePad (DRC) en
-		// ambas direcciones (upscale permitido); «Nativa» (0/0) no escala.
+		// CR-030/CR-074/CR-179: la resolución de emisión del GamePad (DRC) es el
+		// marco del encoder (presupuesto de calidad); el contenido se encuadra
+		// con su relación de aspecto y barras negras, sin deformarse.
+		// «Nativa» (0/0) no escala.
 		const uint64_t targetResolution = m_captureResolution.load(std::memory_order_relaxed);
 		const uint32_t targetWidth = static_cast<uint32_t>(targetResolution);
 		const uint32_t targetHeight = static_cast<uint32_t>(targetResolution >> 32);
@@ -241,7 +243,7 @@ void TwinpadClient::FrameLoop()
 				|| targetHeight != static_cast<uint32_t>(height)))
 		{
 			const auto scaleStarted = std::chrono::steady_clock::now();
-			frameData = twinpad_yuv::ScaleRgb(frameData, width, height, static_cast<uint16_t>(targetWidth), static_cast<uint16_t>(targetHeight));
+			frameData = twinpad_yuv::ScaleRgbPreservingAspect(frameData, width, height, static_cast<uint16_t>(targetWidth), static_cast<uint16_t>(targetHeight));
 			width = static_cast<uint16_t>(targetWidth);
 			height = static_cast<uint16_t>(targetHeight);
 			RecordVideoMetric(TwinpadVideoMetricStage::SCALE,

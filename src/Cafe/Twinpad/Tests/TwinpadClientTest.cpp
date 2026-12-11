@@ -1,6 +1,8 @@
 #include "Common/precompiled.h"
 #include <twinpad_client.h>
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
+#include "input/api/Controller.h"
+#include "input/emulated/VPADController.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
@@ -132,16 +134,17 @@ void TwinpadClient_camera_request_test()
 	cemu_assert_debug(TwinpadClient::Instance().m_cameraDemandOn.load() == false);
 }
 
-// TEST-0289 — verifies SPEC-006 §7 (CR-178): el anuncio de Cemu declara
-// `input_consumption` —su adaptador aplica el `input_report` al VPAD— para que
-// el Servidor no lo espeje en el DualSense virtual (SPEC-004 §8.4, CR-177), y
-// sigue siendo una única línea NDJSON con su `game_id` y las demás
-// capabilities.
+// TEST-0289 — verifies SPEC-006 §7 (CR-178/CR-187): el anuncio de Cemu NO
+// declara `input_consumption`, para que el Servidor siga espejando el reporte
+// en el DualSense virtual y esa ruta quede disponible para los VPAD que no usan
+// Twinpad; la inyección directa se acota a los VPAD mapeados con Twinpad. Sigue
+// siendo una única línea NDJSON con su `game_id` y las demás capabilities.
 void TwinpadClient_announce_test()
 {
 	const std::string announce = TwinpadClient::AnnounceLine();
-	cemu_assert_debug(announce == R"announce({"type":"game_announce","game_id":"cemu","game_name":"Cemu (experimental)","capabilities":["second_screen","audio","input_consumption"]})announce");
+	cemu_assert_debug(announce == R"announce({"type":"game_announce","game_id":"cemu","game_name":"Cemu (experimental)","capabilities":["second_screen","audio"]})announce");
 	cemu_assert_debug(announce.find('\n') == std::string::npos);
+	cemu_assert_debug(announce.find("input_consumption") == std::string::npos);
 }
 
 // TEST-0292 — verifies SPEC-006 §7 (CR-106/CR-182): el snapshot que el SDK
@@ -191,6 +194,38 @@ void TwinpadClient_input_snapshot_test()
 		client.m_hasInputSeq = {};
 		client.m_pendingMotionSamples.clear();
 	}
+}
+
+class TwinpadScopeTestController : public ControllerBase
+{
+public:
+	explicit TwinpadScopeTestController(InputAPI::Type api)
+		: ControllerBase("test", "Test"), m_api(api)
+	{
+	}
+
+	bool is_connected() override { return true; }
+	ControllerState raw_state() override { return {}; }
+	std::string_view api_name() const override { return "Test"; }
+	InputAPI::Type api() const override { return m_api; }
+
+private:
+	InputAPI::Type m_api;
+};
+
+// TEST-0293 — verifies SPEC-006 §7 (CR-187): la inyección directa de Twinpad
+// solo reemplaza a los controladores de un VPAD mapeado con Twinpad; un VPAD
+// con DualSense/SDL conserva su ruta normal y ese mando sigue operativo.
+void VPADController_twinpad_scope_test()
+{
+	VPADController vpad(0);
+	cemu_assert_debug(vpad.uses_twinpad_direct()); // sin controladores: VPAD directo
+
+	vpad.add_controller(std::make_shared<TwinpadScopeTestController>(InputAPI::SDLController));
+	cemu_assert_debug(!vpad.uses_twinpad_direct());
+
+	vpad.add_controller(std::make_shared<TwinpadScopeTestController>(InputAPI::Twinpad));
+	cemu_assert_debug(vpad.uses_twinpad_direct());
 }
 
 // TEST-0103 — verifies SPEC-006 (CR-035/CR-183): la demanda de micrófono usa

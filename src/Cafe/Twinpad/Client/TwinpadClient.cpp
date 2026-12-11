@@ -28,7 +28,7 @@ namespace
 
 constexpr const char* kGameId = "cemu";
 constexpr const char* kGameName = "Cemu (experimental)";
-constexpr const char* kCapabilities = "\"second_screen\",\"audio\",\"input_consumption\"";
+constexpr const char* kCapabilities = "\"second_screen\",\"audio\"";
 
 // CR-036/CR-183: el SDK entrega el PCM crudo a 32 kHz; Cemu conserva su
 // colchón de 30 ms (960 muestras) para que un AX de 3 ms no caiga al
@@ -113,8 +113,9 @@ TwinpadClient::~TwinpadClient()
 
 std::string TwinpadClient::AnnounceLine()
 {
-	// CR-178: `input_consumption` declara que este adaptador aplica el
-	// `input_report` al VPAD; el Servidor deja de espejarlo en el DualSense.
+	// CR-178/CR-187: no se anuncia `input_consumption`; el Servidor sigue
+	// espejando el reporte en el DualSense virtual, que queda disponible para
+	// los VPAD configurados con ese mando. La ruta directa Twinpad lo ignora.
 	return std::string("{\"type\":\"game_announce\",\"game_id\":\"") + kGameId
 		+ "\",\"game_name\":\"" + kGameName + "\",\"capabilities\":["
 		+ kCapabilities + "]}";
@@ -141,7 +142,7 @@ bool TwinpadClient::Start(bool captureGamePad)
 	config.game_id = kGameId;
 	config.game_name = kGameName;
 	config.capabilities = kCapabilities;
-	config.input_consumption = 1;
+	config.input_consumption = 0;
 	config.ipc_port = 0;
 	twinpad_client* client = twinpad_client_create(&config);
 	if (!client)

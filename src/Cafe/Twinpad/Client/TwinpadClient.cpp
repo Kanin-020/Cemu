@@ -1,25 +1,118 @@
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
 #include "Cafe/CafeSystem.h"
 
-// Modulos internos que el TU nucleo instancia e invoca (el header del
-// facade solo los declara por adelantado).
-#include "Cafe/Twinpad/Channels/TwinpadMicChannel.h"
 #include "Cafe/Twinpad/Channels/TwinpadKeyboardChannel.h"
+#include "Cafe/Twinpad/Channels/TwinpadMicChannel.h"
+#include "Cafe/Twinpad/Core/TwinpadBase64.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
-#include "Cafe/Twinpad/Video/TwinpadH264.h"
-#include "Cafe/Twinpad/Core/TwinpadTransport.h"
+#include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
 #include "Cafe/Twinpad/Video/TwinpadYuvConvert.h"
+
+#include "twinpad_client.h"
 
 #include "Common/precompiled.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <unordered_set>
 
 // ---------------------------------------------------------------------------
-// TU nucleo del cliente Twinpad: singleton, estado de demanda (camera / mic /
-// keyboard), wrappers sobre los modulos y getters de input. Los demas TUs
-// (Connect/InputLoop/Encoder/Pipeline) cubren el resto de la clase; la API
-// publica es la misma del monolito original.
+// Adaptador fino de Cemu sobre `client-sdk` (CR-182): el wire, el socket, el
+// encoder (hardware/OpenH264), el canal media 8426 y el audio 8422 los lleva
+// la librería. Este TU conserva lo propio de Cemu: captura del DRC con su
+// conversión de formato, repetición del último frame (CR-036), mapeo de
+// input, cola de motion (CR-045), canales de cámara/mic/teclado/amiibo y las
+// métricas por etapa del HUD (CR-053/CR-147).
 // ---------------------------------------------------------------------------
+
+namespace
+{
+
+constexpr const char* kGameId = "cemu";
+constexpr const char* kGameName = "Cemu (experimental)";
+constexpr const char* kCapabilities = "\"second_screen\",\"audio\",\"input_consumption\"";
+
+std::string LineType(const std::string& line)
+{
+	const auto key = line.find("\"type\"");
+	if (key == std::string::npos)
+		return {};
+	const auto colon = line.find(':', key);
+	if (colon == std::string::npos)
+		return {};
+	const auto quote = line.find('"', colon + 1);
+	if (quote == std::string::npos)
+		return {};
+	const auto end = line.find('"', quote + 1);
+	if (end == std::string::npos)
+		return {};
+	return line.substr(quote + 1, end - quote - 1);
+}
+
+// CR-050: volcado del primer RGB convertido de cada clave (formato,w,h) a
+// TWINPAD_CAPTURE_DUMP_DIR (máx. 6 dumps por sesión); evidencia de
+// canal/gamma/pitch sin tocar la ruta de producción.
+void TwinpadCaptureDump(const std::vector<uint8_t>& rgb, uint16_t width, uint16_t height,
+	TwinpadPixelFormat format)
+{
+	static std::unordered_set<uint64_t> dumpedKeys;
+	static uint32_t dumpCount = 0;
+	if (dumpCount >= 6)
+		return;
+	const char* dumpDir = std::getenv("TWINPAD_CAPTURE_DUMP_DIR");
+	if (!dumpDir)
+		return;
+	const uint64_t key = (static_cast<uint64_t>(width) << 24) | (static_cast<uint64_t>(height) << 8)
+		| static_cast<uint64_t>(static_cast<uint8_t>(format));
+	if (!dumpedKeys.insert(key).second)
+		return;
+	++dumpCount;
+	const std::filesystem::path path = std::filesystem::path(dumpDir)
+		/ ("twinpad-frame-" + std::to_string(width) + "x" + std::to_string(height) + ".ppm");
+	std::error_code errorCode;
+	std::filesystem::create_directories(std::filesystem::path(dumpDir), errorCode);
+	std::ofstream file(path, std::ios::binary);
+	if (!file.is_open())
+		return;
+	file << "P6\n" << width << " " << height << "\n255\n";
+	file.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+}
+
+} // namespace
+
+namespace twinpad_cadence
+{
+uint16_t EstimateFps(const std::deque<uint64_t>& stampsUs, uint16_t fallbackFps)
+{
+	if (stampsUs.size() < kMinSamples)
+		return fallbackFps;
+	std::vector<uint64_t> intervals;
+	intervals.reserve(stampsUs.size() - 1);
+	for (size_t index = 1; index < stampsUs.size(); ++index)
+		intervals.push_back(stampsUs[index] - stampsUs[index - 1]);
+	std::sort(intervals.begin(), intervals.end());
+	const uint64_t medianUs = intervals[intervals.size() / 2];
+	if (medianUs == 0)
+		return fallbackFps;
+	return static_cast<uint16_t>(std::clamp<uint64_t>(1000000 / medianUs, 5, 120));
+}
+
+bool CadenceOff(uint32_t encoderFps, uint16_t cadenceFps)
+{
+	if (encoderFps == 0)
+		return false;
+	return cadenceFps * 4 > encoderFps * 5 || cadenceFps * 5 < encoderFps * 4; // >25%
+}
+
+bool DriftNeedsRecreate(uint32_t encoderFps, uint16_t cadenceFps, uint32_t driftFrames,
+	uint64_t sinceRecreateUs)
+{
+	if (driftFrames < kDriftFrames || sinceRecreateUs < kRecreateCooldownUs)
+		return false;
+	return CadenceOff(encoderFps, cadenceFps);
+}
+} // namespace twinpad_cadence
 
 TwinpadClient& TwinpadClient::Instance()
 {
@@ -29,118 +122,369 @@ TwinpadClient& TwinpadClient::Instance()
 
 TwinpadClient::TwinpadClient()
 {
-	// Modulos internos portados al facade (SRP): se instancian aqui para
-	// que el header publique solo tipos, no detalles de canal.
 	m_micChannel = std::make_unique<twinpad_mic_channel::TwinpadMicChannel>();
 	m_keyboardChannel = std::make_unique<twinpad_keyboard_channel::TwinpadKeyboardChannel>();
 	m_videoMetrics = std::make_unique<twinpad_video_metrics::TwinpadVideoMetrics>();
-	// CR-035: la demanda del mic vive en el cliente (m_micDemandOn); el canal
-	// consulta el predicado en cada consumo y comparte el contador de toggles
-	// para su resumen de telemetria por ventana.
 	m_micChannel->SetDemandPredicate([this] { return m_micDemandOn.load(std::memory_order_relaxed); });
 	m_micChannel->SetToggleCounter(&m_micDemandToggleCount);
-	// CR-1a: unico punto de contacto con CafeSystem del modulo; inyectado.
+	// CR-1a: único punto de contacto con CafeSystem del módulo; inyectado.
 	SetTitleRunningPredicate([] { return CafeSystem::IsTitleRunning(); });
 }
 
 TwinpadClient::~TwinpadClient()
 {
 	Stop();
-	ResetVideoEncoder();
 }
 
-// --- Helpers compartidos (delegan en modulos) -------------------------------
+// --- Helpers compartidos ------------------------------------------------------
 
 std::string TwinpadClient::Base64Url(const uint8_t* data, size_t size)
 {
-	return twinpad_transport::Base64Url(data, size);
+	return twinpad_base64::Base64Url(data, size);
 }
 
-std::vector<uint8_t> TwinpadClient::ScaleRgb(
-	const std::vector<uint8_t>& rgb, uint16_t width, uint16_t height, uint16_t targetWidth, uint16_t targetHeight) // CR-030
+std::vector<uint8_t> TwinpadClient::ScaleRgb(const std::vector<uint8_t>& rgb, uint16_t width,
+	uint16_t height, uint16_t targetWidth, uint16_t targetHeight)
 {
 	return twinpad_yuv::ScaleRgb(rgb, width, height, targetWidth, targetHeight);
 }
 
-// --- Camera demand (CR-038) -------------------------------------------------
+std::string TwinpadClient::AnnounceLine()
+{
+	// CR-178: `input_consumption` declara que este adaptador aplica el
+	// `input_report` al VPAD; el Servidor deja de espejarlo en el DualSense.
+	return std::string("{\"type\":\"game_announce\",\"game_id\":\"") + kGameId
+		+ "\",\"game_name\":\"" + kGameName + "\",\"capabilities\":["
+		+ kCapabilities + "]}";
+}
+
+bool TwinpadClient::SendLine(const std::string& line)
+{
+	std::scoped_lock lock(m_sdkMutex);
+	if (!m_sdk)
+		return false;
+	return twinpad_client_send_line(m_sdk, line.c_str()) != 0;
+}
+
+// --- Lifecycle ----------------------------------------------------------------
+
+bool TwinpadClient::Start(bool captureGamePad)
+{
+	std::scoped_lock lifecycleLock(m_lifecycleMutex);
+	if (m_running.exchange(true))
+		return true;
+	m_captureGamePad.store(captureGamePad);
+	m_lastFrameSentMs.store(0);
+
+	twinpad_client_config config{};
+	config.game_id = kGameId;
+	config.game_name = kGameName;
+	config.capabilities = kCapabilities;
+	config.input_consumption = 1;
+	config.ipc_port = 0;
+	twinpad_client* client = twinpad_client_create(&config);
+	if (!client)
+	{
+		m_running.store(false);
+		return false;
+	}
+	twinpad_client_set_hardware_encoder(client, m_hardwareAccelerationEnabled.load() ? 1 : 0);
+	{
+		std::scoped_lock lock(m_sdkMutex);
+		m_sdk = client;
+	}
+	if (twinpad_client_start(client) == 0)
+	{
+		twinpad_client_destroy(client);
+		{
+			std::scoped_lock lock(m_sdkMutex);
+			m_sdk = nullptr;
+		}
+		m_running.store(false);
+		return false;
+	}
+	m_pollThread = std::thread(&TwinpadClient::PollLoop, this);
+	return true;
+}
+
+void TwinpadClient::Stop()
+{
+	{
+		std::scoped_lock lifecycleLock(m_lifecycleMutex);
+		m_titleActive.store(false);
+		m_connectionRequested.store(false);
+		m_running.store(false);
+	}
+	if (m_pollThread.joinable())
+		m_pollThread.join();
+	twinpad_client* client = nullptr;
+	{
+		std::scoped_lock lock(m_sdkMutex);
+		client = m_sdk;
+		m_sdk = nullptr;
+	}
+	if (client)
+	{
+		twinpad_client_stop(client);
+		twinpad_client_destroy(client);
+	}
+	m_connected.store(false);
+	{
+		std::scoped_lock lock(m_frameMutex);
+		m_lastFrameRgba.clear();
+		m_hasLastFrame = false;
+	}
+	ResetAmiibo();
+}
+
+void TwinpadClient::SetTitleActive(bool active)
+{
+	m_titleActive.store(active);
+	m_connectionRequested.store(active);
+	m_captureGamePad.store(active ? true : false);
+	if (active)
+	{
+		if (!m_running.load())
+			Start(true);
+		return;
+	}
+	m_connected.store(false);
+	ResetAmiibo();
+	Stop();
+}
+
+void TwinpadClient::RequestConnection()
+{
+	if (!m_titleActive.load() || !TitleRunning())
+		return;
+	m_connectionRequested.store(true);
+	m_captureGamePad.store(true);
+	if (!m_running.load())
+		Start(true);
+}
+
+void TwinpadClient::CancelConnectionRequest()
+{
+	SetTitleActive(false);
+}
+
+// --- Capture / encoder --------------------------------------------------------
+
+bool TwinpadClient::IsHardwareEncoderActive()
+{
+	std::scoped_lock lock(m_sdkMutex);
+	if (!m_sdk)
+		return false;
+	return twinpad_client_hardware_encoder_active(m_sdk) != 0;
+}
+
+void TwinpadClient::ResetVideoEncoder()
+{
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk)
+		twinpad_client_request_keyframe(m_sdk);
+}
+
+void TwinpadClient::RequestKeyframe()
+{
+	cemuLog_log(LogType::Force, "[TwinpadVideo] idr_request recibido");
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk)
+		twinpad_client_request_keyframe(m_sdk);
+}
+
+void TwinpadClient::SetCaptureBitrate(uint32_t bitrateKbps)
+{
+	bitrateKbps = std::clamp(bitrateKbps, 1000u, 30000u);
+	if (m_captureBitrate.exchange(bitrateKbps) == bitrateKbps)
+		return;
+	RequestKeyframe();
+}
+
+void TwinpadClient::SetCaptureResolution(uint32_t width, uint32_t height)
+{
+	// El encoding I420 exige dimensiones pares; 0/0 desactiva la escala.
+	width = (width >> 1) << 1;
+	height = (height >> 1) << 1;
+	uint64_t resolution = 0;
+	if (width != 0 && height != 0)
+	{
+		width = std::clamp(width, 16u, 3840u);
+		height = std::clamp(height, 16u, 2160u);
+		resolution = (static_cast<uint64_t>(height) << 32) | width;
+	}
+	m_captureResolution.exchange(resolution);
+}
+
+void TwinpadClient::SetHardwareAccelerationEnabled(bool enabled)
+{
+	m_hardwareAccelerationEnabled.store(enabled);
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk)
+		twinpad_client_set_hardware_encoder(m_sdk, enabled ? 1 : 0);
+}
+
+// --- Publishers ---------------------------------------------------------------
+
+void TwinpadClient::PublishGamePadFrame(std::vector<uint8_t>&& pixels, uint16_t width,
+	uint16_t height, TwinpadPixelFormat format)
+{
+	const size_t bytesPerPixel = format == TwinpadPixelFormat::Rgb8
+		|| format == TwinpadPixelFormat::Rgb8Srgb ? 3 : 4;
+	if (!width || !height || pixels.size() != static_cast<size_t>(width) * height * bytesPerPixel)
+		return;
+	if (!m_connected.load() || !m_captureGamePad.load())
+		return;
+
+	RecordVideoEvent(TwinpadVideoMetricEvent::FRAME_QUEUED);
+	const auto convertStarted = std::chrono::steady_clock::now();
+
+	// Normalizar a RGB8 (el SDK espera RGBA; la escala se hace en RGB).
+	std::vector<uint8_t> rgb;
+	const bool swapBr = format == TwinpadPixelFormat::Bgra8 || format == TwinpadPixelFormat::Bgra8Srgb;
+	const bool applySrgb = format == TwinpadPixelFormat::Rgb8Srgb
+		|| format == TwinpadPixelFormat::Rgba8Srgb || format == TwinpadPixelFormat::Bgra8Srgb;
+	if (bytesPerPixel == 3)
+	{
+		rgb.resize(pixels.size());
+		if (applySrgb)
+			std::transform(pixels.begin(), pixels.end(), rgb.begin(), twinpad_yuv::SrgbToRgb);
+		else
+			rgb = std::move(pixels);
+	}
+	else
+	{
+		const size_t pixelCount = static_cast<size_t>(width) * height;
+		rgb.resize(pixelCount * 3);
+		for (size_t pixel = 0; pixel < pixelCount; ++pixel)
+		{
+			const size_t source = pixel * 4;
+			const size_t destination = pixel * 3;
+			for (size_t channel = 0; channel < 3; ++channel)
+			{
+				const size_t sourceChannel = swapBr && channel == 0 ? 2 : swapBr && channel == 2 ? 0 : channel;
+				const uint8_t value = pixels[source + sourceChannel];
+				rgb[destination + channel] = applySrgb ? twinpad_yuv::SrgbToRgb(value) : value;
+			}
+		}
+	}
+
+	// CR-030/CR-074/CR-179: la resolución de emisión del GamePad es el marco;
+	// el contenido se encuadra con su relación de aspecto.
+	const uint64_t targetResolution = m_captureResolution.load(std::memory_order_relaxed);
+	const uint32_t targetWidth = static_cast<uint32_t>(targetResolution);
+	const uint32_t targetHeight = static_cast<uint32_t>(targetResolution >> 32);
+	if (targetWidth > 0 && targetHeight > 0
+		&& (targetWidth != static_cast<uint32_t>(width) || targetHeight != static_cast<uint32_t>(height)))
+	{
+		const auto scaleStarted = std::chrono::steady_clock::now();
+		rgb = twinpad_yuv::ScaleRgbPreservingAspect(rgb, width, height,
+			static_cast<uint16_t>(targetWidth), static_cast<uint16_t>(targetHeight));
+		width = static_cast<uint16_t>(targetWidth);
+		height = static_cast<uint16_t>(targetHeight);
+		RecordVideoMetric(TwinpadVideoMetricStage::SCALE,
+			std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - scaleStarted).count());
+	}
+	TwinpadCaptureDump(rgb, width, height, format);
+	RecordVideoMetric(TwinpadVideoMetricStage::PIXEL_CONVERT,
+		std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now() - convertStarted).count());
+
+	std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4);
+	for (size_t pixel = 0; pixel < static_cast<size_t>(width) * height; ++pixel)
+	{
+		rgba[pixel * 4] = rgb[pixel * 3];
+		rgba[pixel * 4 + 1] = rgb[pixel * 3 + 1];
+		rgba[pixel * 4 + 2] = rgb[pixel * 3 + 2];
+		rgba[pixel * 4 + 3] = 255;
+	}
+	{
+		std::scoped_lock lock(m_frameMutex);
+		m_lastFrameRgba = rgba;
+		m_lastFrameWidth = width;
+		m_lastFrameHeight = height;
+		m_hasLastFrame = true;
+		m_lastFramePublished = std::chrono::steady_clock::now();
+	}
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk && twinpad_client_publish_frame(m_sdk, rgba.data(), width, height) != 0)
+		m_lastFrameSentMs.store(static_cast<uint64_t>(
+			std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count()));
+}
+
+void TwinpadClient::PublishAudioBlock(const int16_t* samples, size_t samplesPerChannel,
+	uint8_t channels)
+{
+	if (!samples || samplesPerChannel == 0 || channels == 0 || !m_connected.load())
+		return;
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk)
+		twinpad_client_publish_audio(m_sdk, samples, samplesPerChannel, channels);
+}
+
+void TwinpadClient::PublishRumble(const uint8_t* pattern, uint8_t length)
+{
+	if (!pattern || length == 0 || !m_connected.load())
+		return;
+	const std::string line = "{\"type\":\"rumble\",\"length\":" + std::to_string(length)
+		+ ",\"data\":\"" + Base64Url(pattern, length) + "\"}";
+	SendLine(line);
+}
+
+// --- Camera / mic / keyboard demands -----------------------------------------
 
 std::string TwinpadClient::CameraRequestLine(bool on)
 {
-	// CR-038: única forma canónica de la línea, compartida por la demanda
-	// en vivo y el reenvío tras game_announce.
 	return on ? "{\"type\":\"camera_request\",\"on\":true}" : "{\"type\":\"camera_request\",\"on\":false}";
 }
 
 void TwinpadClient::PublishCameraRequest(bool on)
 {
-	// CR-038: el último estado se recuerda aunque el IPC no esté vivo, para
-	// que ConnectPrimary lo reenvíe al reconectar (el servidor lo entrega a
-	// la sesión que seleccione el Plugin).
 	m_cameraDemandOn.store(on);
-	std::scoped_lock lock(m_primarySocketMutex);
-	if (!m_connected.load() || m_primarySocket < 0)
+	if (!m_connected.load())
 		return;
-	if (!SendLine(m_primarySocket, CameraRequestLine(on)))
-		m_connected.store(false);
+	SendLine(CameraRequestLine(on));
 }
-
-// --- Mic demand (CR-035) ----------------------------------------------------
 
 std::string TwinpadClient::MicRequestLine(bool on)
 {
-	// CR-035: única forma canónica de la línea, compartida por la demanda
-	// en vivo y el reenvío tras game_announce.
 	return on ? "{\"type\":\"mic_request\",\"on\":true}" : "{\"type\":\"mic_request\",\"on\":false}";
 }
 
 void TwinpadClient::PublishMicRequest(bool on)
 {
-	// CR-035: bajo demanda — el teléfono no graba sin este estado vigente;
-	// el HLE `mic` lo emite en las transiciones MICOpen/MICClose del juego.
-	// La cola/validación/telemetría vive en twinpad_mic_channel; aquí solo
-	// se publica la demanda y (si hay socket) se envía la línea canónica.
 	if (m_micDemandOn.exchange(on) != on)
 		m_micDemandToggleCount.fetch_add(1, std::memory_order_relaxed);
-	m_micDemandOn.store(on);
-	std::scoped_lock lock(m_primarySocketMutex);
-	if (!m_connected.load() || m_primarySocket < 0)
-		return;
-	if (!SendLine(m_primarySocket, MicRequestLine(on)))
-		m_connected.store(false);
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk)
+		twinpad_client_set_mic_demand(m_sdk, on ? 1 : 0);
 }
 
-// --- Keyboard demand (CR-044) -----------------------------------------------
-
-std::string TwinpadClient::KeyboardRequestLine(bool on, const std::string& textBase64Url, uint16_t maxLength)
+std::string TwinpadClient::KeyboardRequestLine(bool on, const std::string& textBase64Url,
+	uint16_t maxLength)
 {
-	// CR-044: única forma canónica de la línea, compartida por la demanda en
-	// vivo y el reenvío tras game_announce; `off` no lleva texto ni techo.
 	if (!on)
 		return "{\"type\":\"keyboard_request\",\"on\":false}";
 	return "{\"type\":\"keyboard_request\",\"on\":true,\"text\":\"" + textBase64Url
 		+ "\",\"max_length\":" + std::to_string(maxLength) + "}";
 }
 
-void TwinpadClient::PublishKeyboardRequest(bool on, const uint16_t* text, uint16_t count, uint16_t maxLength)
+void TwinpadClient::PublishKeyboardRequest(bool on, const uint16_t* text, uint16_t count,
+	uint16_t maxLength)
 {
-	// CR-044: el último estado se recuerda en el canal (texto base64url y
-	// techo vigentes) para que ConnectPrimary lo reenvíe al reconectar, como
-	// cámara/micrófono.
 	m_keyboardChannel->SetDemand(on, text, count, maxLength);
-	std::scoped_lock lock(m_primarySocketMutex);
-	if (!m_connected.load() || m_primarySocket < 0)
+	m_keyboardDemandOn.store(on);
+	if (!m_connected.load())
 		return;
-	const std::string textBase64Url
-		= on ? m_keyboardChannel->GetKeyboardDemandTextBase64Url() : std::string();
-	if (!SendLine(m_primarySocket,
-			KeyboardRequestLine(on, textBase64Url, m_keyboardChannel->GetKeyboardDemandMaxLength())))
-		m_connected.store(false);
+	const std::string textBase64Url = on ? m_keyboardChannel->GetKeyboardDemandTextBase64Url()
+		: std::string();
+	SendLine(KeyboardRequestLine(on, textBase64Url, m_keyboardChannel->GetKeyboardDemandMaxLength()));
 }
 
 bool TwinpadClient::ConsumeKeyboardInput(TwinpadKeyboardPending& out)
 {
-	// CR-044: transiciones FIFO del swkbd; el cap de pendientes viejas vive
-	// en el canal (drop-old al encolar).
 	return m_keyboardChannel->ConsumeKeyboardInput(out);
 }
 
@@ -148,8 +492,6 @@ bool TwinpadClient::FeedKeyboardInput(std::string_view line)
 {
 	return m_keyboardChannel->FeedKeyboardInput(line);
 }
-
-// --- Mic (CR-035) ------------------------------------------------------------
 
 bool TwinpadClient::FeedMicChunk(std::string_view line)
 {
@@ -161,138 +503,7 @@ bool TwinpadClient::ConsumeMicSamples(int16_t* dst, size_t count)
 	return m_micChannel->ConsumeMicSamples(dst, count);
 }
 
-// --- Rumble (NDJSON primario) -----------------------------------------------
-
-void TwinpadClient::PublishRumble(const uint8_t* pattern, uint8_t length)
-{
-	if (!pattern || length == 0)
-		return;
-	if (!m_connected.load())
-		return;
-	const std::string encoded = Base64Url(pattern, length);
-	const std::string line = "{\"type\":\"rumble\",\"length\":" + std::to_string(length) + ",\"data\":\"" + encoded + "\"}";
-	std::scoped_lock lock(m_primarySocketMutex);
-	if (!m_connected.load() || m_primarySocket < 0)
-		return;
-	if (!SendLine(m_primarySocket, line))
-		m_connected.store(false);
-}
-
-// --- Metricas de video (CR-053) ----------------------------------------------
-
-void TwinpadClient::RecordVideoMetric(TwinpadVideoMetricStage stage, uint64_t elapsedNanoseconds)
-{
-	m_videoMetrics->RecordStage(stage, elapsedNanoseconds);
-}
-
-void TwinpadClient::RecordVideoEvent(TwinpadVideoMetricEvent event)
-{
-	m_videoMetrics->RecordEvent(event);
-}
-
-void TwinpadClient::RestartVideoMetricsWindow()
-{
-	// CR-147: el encoder se recrea por dimensiones, bitrate, preferencia de
-	// hardware o fallback a CPU. La ventana arranca de cero para que las
-	// etapas de la linea del HUD y `hw` describan el mismo backend.
-	m_videoMetrics->RestartWindow();
-	m_hudStagesJson.clear();
-	m_hudEventsJson.clear();
-}
-
-void TwinpadClient::SendVideoStageStatsLine()
-{
-	// CR-053: la linea viaja por el canal primario y el server solo la reenvia
-	// a la sesion con este juego seleccionado. Telemetria: nunca bloquea al
-	// encoder ni desplaza video — CR-147 sube la cadencia a 1 s y la cola solo
-	// tiene 4 posiciones con drop-old, asi que con la cola llena se descarta
-	// ESTA linea (el refresco siguiente repone los datos) en vez de un AU.
-	if (!m_connected.load(std::memory_order_relaxed) || m_primarySocket < 0)
-		return;
-	// CR-147: detalles vivos — backend vigente y resoluciones de entrada
-	// (fuente del juego, pre-escala) y de salida (post-escala). 0 = sin fuente.
-	const std::string statsLine = twinpad_video_metrics::BuildStatsLine(
-		twinpad_video_metrics::kReportIntervalMs, IsHardwareEncoderActive(), m_lastSourceWidth,
-		m_lastSourceHeight, m_lastFrameWidth, m_lastFrameHeight, m_hudStagesJson, m_hudEventsJson);
-	{
-		std::scoped_lock lock(m_videoSendQueueMutex);
-		if (m_videoSendQueue.size() >= kVideoSendQueueMaxLines)
-			return; // video por delante: esta linea se pierde, no un frame
-		TwinpadQueuedAu stats;
-		stats.ndjsonLine = statsLine;
-		m_videoSendQueue.push_back(std::move(stats));
-	}
-	m_videoSendQueueChanged.notify_one();
-}
-
-void TwinpadClient::FlushVideoMetricsIfDue()
-{
-	// Ventana de 5 s del log `[TwinpadPerf]` (CR-053); la MISMA pasada de
-	// exchange alimenta el log y las etapas que el HUD reutiliza hasta la
-	// ventana siguiente.
-	twinpad_video_metrics::FlushResult result;
-	const bool windowClosed = m_videoMetrics->FlushIfDue(result);
-	if (windowClosed)
-	{
-		cemuLog_log(LogType::Force, "{}", result.summary);
-		m_hudStagesJson = result.stagesJson;
-		m_hudEventsJson = result.eventsJson;
-
-		// Telemetria CR-035 sin throttle: tasas crudas por ventana que reporta
-		// el canal mic (accepted/consume/reject/drop/toggles/cola). Abrir la
-		// brecha accepted vs consume delata feed corto o drain doble.
-		const std::string micSummary
-			= m_micChannel->BuildPerfSummary(twinpad_video_metrics::kReportIntervalMs);
-		if (!micSummary.empty())
-			cemuLog_log(LogType::Force, "{}", micSummary);
-	}
-
-	// CR-147: el HUD no espera a la ventana — los detalles se reenvian cada
-	// <=1 s (y al cerrar cada ventana) con las etapas de la ultima cerrada.
-	const uint64_t nowMs = twinpad_video_metrics::NowMs();
-	if (!windowClosed && !twinpad_video_metrics::HudRefreshDue(nowMs, m_lastHudSentMs))
-		return;
-	m_lastHudSentMs = nowMs;
-	SendVideoStageStatsLine();
-}
-
-// --- Instrumentacion del video (CR-051/CR-027/CR-030) ------------------------
-
-void TwinpadClient::RequestKeyframe() // CR-051: IDR inmediata para el nuevo suscriptor media
-{
-	m_forceNextIdr.store(true, std::memory_order_release);
-	// TEMPORAL CR-065-diag: rastro de la solicitud del server.
-	cemuLog_log(LogType::Force, "[TwinpadVideo] idr_request video_force_idr recibido");
-}
-
-void TwinpadClient::SetCaptureBitrate(uint32_t bitrateKbps) // CR-027: bitrate en caliente
-{
-	bitrateKbps = std::clamp(bitrateKbps, 1000u, 30000u);
-	if (m_captureBitrate.exchange(bitrateKbps) == bitrateKbps)
-		return;
-	ResetVideoEncoder();
-}
-
-void TwinpadClient::SetCaptureResolution(uint32_t width, uint32_t height) // CR-030: resolución GamePad en caliente
-{
-	// CR-030: el encoding I420 exige dimensiones pares; el target impar
-	// se reduce al par inferior. 0/0 desactiva la escala (nativo).
-	width = (width >> 1) << 1;
-	height = (height >> 1) << 1;
-	uint64_t resolution = 0;
-	if (width != 0 && height != 0)
-	{
-		width = std::clamp(width, 16u, 3840u);
-		height = std::clamp(height, 16u, 2160u);
-		resolution = (static_cast<uint64_t>(height) << 32) | width;
-	}
-	if (m_captureResolution.exchange(resolution) == resolution)
-		return;
-	// La siguiente AU con dimensión efectiva distinta reinicia el encoder
-	// (encoderConfigChanged); no hace falta rearmarlo aquí.
-}
-
-// --- Estado de input (VPAD/gyro monitor) ------------------------------------
+// --- Estado de input (VPAD/gyro monitor) -------------------------------------
 
 TwinpadInputState TwinpadClient::GetInputState() const
 {
@@ -332,8 +543,6 @@ void TwinpadClient::SetFusedMotionState(const TwinpadFusedMotionState& state)
 	m_fusedMotionState = state;
 }
 
-// CR-045: drenaje una vez por frame desde el hilo de input del VPAD; la cola
-// vive detrás de m_inputMutex junto al resto del estado de motion.
 std::vector<TwinpadMotionSample> TwinpadClient::DrainPendingMotionSamples()
 {
 	std::vector<TwinpadMotionSample> pending;
@@ -364,20 +573,227 @@ std::vector<TwinpadMotionSample> TwinpadClient::DrainPendingMotionSamples(uint8_
 	return pending;
 }
 
-// CR-045: reset común del estado de motion para los tres caminos (desconexión
-// del input loop, reconexión y CancelConnectionRequest); sustituye el bloque
-// repetido tres veces del monolito original.
-void TwinpadClient::ResetInputMotionState()
+// --- Métricas de video (CR-053) ----------------------------------------------
+
+void TwinpadClient::RecordVideoMetric(TwinpadVideoMetricStage stage, uint64_t elapsedNanoseconds)
 {
+	m_videoMetrics->RecordStage(stage, elapsedNanoseconds);
+}
+
+void TwinpadClient::RecordVideoEvent(TwinpadVideoMetricEvent event)
+{
+	m_videoMetrics->RecordEvent(event);
+}
+
+// --- Sondeo del SDK -----------------------------------------------------------
+
+void TwinpadClient::ApplyInputSnapshot(const twinpad_input& input)
+{
+	if (input.player < 1 || input.player > m_inputStates.size())
+		return;
+	const size_t playerIndex = input.player - 1;
 	std::scoped_lock lock(m_inputMutex);
-	m_inputStates = {};
-	m_hasInputSeq = {};
-	m_pendingMotionSamples.clear();
-	m_gyroMonitorState = TwinpadInputState{};
-	m_fusedMotionState = TwinpadFusedMotionState{};
-	m_lastMotionReceived = {};
-	m_hasFreshMotionInput = false;
-	m_hasMotionTimestamp = false;
-	m_lastMotionTimestampUs = 0;
-	m_hasGyroMonitorState = false;
+	if (m_hasInputSeq[playerIndex] && input.seq <= m_inputStates[playerIndex].seq)
+		return;
+
+	TwinpadInputState state{};
+	state.player = static_cast<uint8_t>(input.player);
+	state.seq = input.seq;
+	state.stickLx = static_cast<int8_t>(input.stick_lx);
+	state.stickLy = static_cast<int8_t>(input.stick_ly);
+	state.stickRx = static_cast<int8_t>(input.stick_rx);
+	state.stickRy = static_cast<int8_t>(input.stick_ry);
+	state.dpad = static_cast<uint8_t>(input.dpad);
+	state.buttons = static_cast<uint16_t>(input.buttons);
+	state.triggerL2 = static_cast<uint8_t>(input.trigger_l2);
+	state.triggerR2 = static_cast<uint8_t>(input.trigger_r2);
+	state.touchX = static_cast<uint16_t>(input.touch_x);
+	state.touchY = static_cast<uint16_t>(input.touch_y);
+	state.touchPressed = input.touch_pressed != 0;
+	state.motionValid = input.has_motion != 0;
+	state.motionTimestampUs = input.motion_timestamp_us;
+	state.accel = {input.accel[0], input.accel[1], input.accel[2]};
+	state.gyro = {input.gyro[0], input.gyro[1], input.gyro[2]};
+
+	m_inputStates[playerIndex] = state;
+	m_hasInputSeq[playerIndex] = true;
+	if (input.player == 1)
+	{
+		m_gyroMonitorState = state;
+		m_hasGyroMonitorState = state.motionValid;
+	}
+
+	if (state.motionValid)
+	{
+		// CR-045: cada muestra con motion válido se encola para el drenaje por
+		// frame del VPAD; drop-old al llenar la cola.
+		TwinpadMotionSample pending{};
+		pending.player = state.player;
+		pending.timestampUs = state.motionTimestampUs;
+		pending.seq = state.seq;
+		pending.accel = state.accel;
+		pending.gyro = state.gyro;
+		m_pendingMotionSamples.push_back(std::move(pending));
+		if (m_pendingMotionSamples.size() > kMotionQueueMaxSamples)
+			m_pendingMotionSamples.erase(m_pendingMotionSamples.begin());
+
+		if (!m_hasMotionTimestamp || state.motionTimestampUs > m_lastMotionTimestampUs)
+		{
+			m_lastMotionTimestampUs = state.motionTimestampUs;
+			m_hasMotionTimestamp = true;
+			m_lastMotionReceived = std::chrono::steady_clock::now();
+			m_hasFreshMotionInput = true;
+		}
+		if (state.seq % kGyroLogReportInterval == 0)
+			cemuLog_log(LogType::Force,
+				"[TwinpadGyro] stage=cemu_rx seq={} timestamp_us={} accel=({:.5f},{:.5f},{:.5f}) gyro=({:.5f},{:.5f},{:.5f})",
+				state.seq, state.motionTimestampUs,
+				state.accel[0], state.accel[1], state.accel[2],
+				state.gyro[0], state.gyro[1], state.gyro[2]);
+	}
+	else
+	{
+		m_hasFreshMotionInput = false;
+		m_hasMotionTimestamp = false;
+		m_lastMotionTimestampUs = 0;
+		m_lastMotionReceived = {};
+		m_fusedMotionState = TwinpadFusedMotionState{};
+	}
+}
+
+void TwinpadClient::DispatchLine(const std::string& line)
+{
+	const std::string type = LineType(line);
+	if (type.empty())
+		return;
+	// CR-034: camera_frame H.264 320x240 del teléfono; se decodifica aquí.
+	if (type == "camera_frame")
+		TwinpadCameraDecoder::Instance().DecodeLine(line);
+	// CR-035: PCM s16le mono 32 kHz del teléfono; cola drop-old del canal mic.
+	else if (type == "mic_chunk")
+		m_micChannel->FeedMicChunk(line);
+	// CR-044: texto/acción del IME del teléfono; validación estricta.
+	else if (type == "keyboard_input")
+		m_keyboardChannel->FeedKeyboardInput(line);
+	// CR-126: lectura NFC del teléfono; monta/desmonta el tag virtual.
+	else if (type == "amiibo_tag")
+		FeedAmiiboTag(line);
+}
+
+void TwinpadClient::ResendDemandsAfterConnect()
+{
+	if (m_cameraDemandOn.load())
+		SendLine(CameraRequestLine(true));
+	if (m_keyboardDemandOn.load() && m_keyboardChannel->IsKeyboardDemandOn())
+		SendLine(KeyboardRequestLine(true, m_keyboardChannel->GetKeyboardDemandTextBase64Url(),
+			m_keyboardChannel->GetKeyboardDemandMaxLength()));
+}
+
+void TwinpadClient::PublishPendingRepeat()
+{
+	// CR-036: sin frame nuevo en el intervalo, se reenvía el último ya escalado
+	// para que el stream no se congele.
+	if (!m_connected.load() || !m_captureGamePad.load())
+		return;
+	std::vector<uint8_t> frame;
+	uint16_t width = 0;
+	uint16_t height = 0;
+	{
+		std::scoped_lock lock(m_frameMutex);
+		if (!m_hasLastFrame
+			|| std::chrono::steady_clock::now() - m_lastFramePublished
+				< std::chrono::milliseconds(kFrameRepeatIntervalMs))
+			return;
+		frame = m_lastFrameRgba;
+		width = m_lastFrameWidth;
+		height = m_lastFrameHeight;
+		m_lastFramePublished = std::chrono::steady_clock::now();
+	}
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk && twinpad_client_publish_frame(m_sdk, frame.data(), width, height) != 0)
+		m_lastFrameSentMs.store(static_cast<uint64_t>(
+			std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count()));
+}
+
+void TwinpadClient::PollLoop()
+{
+	while (m_running.load())
+	{
+		if (!m_titleActive.load() || !m_connectionRequested.load() || !TitleRunning())
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			continue;
+		}
+
+		twinpad_client* sdk = nullptr;
+		{
+			std::scoped_lock lock(m_sdkMutex);
+			sdk = m_sdk;
+		}
+		if (!sdk)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			continue;
+		}
+
+		const bool connected = twinpad_client_connected(sdk) != 0;
+		if (connected != m_connected.load())
+		{
+			m_connected.store(connected);
+			if (connected)
+			{
+				ResendDemandsAfterConnect();
+				std::scoped_lock lock(m_frameMutex);
+				m_lastFramePublished = std::chrono::steady_clock::now();
+			}
+			else
+			{
+				ResetAmiibo();
+				m_hasFreshMotionInput = false;
+			}
+		}
+		if (connected)
+			RefreshAmiiboPresence();
+
+		for (unsigned player = 1; player <= 2; ++player)
+		{
+			twinpad_input input{};
+			input.dpad = TWINPAD_DPAD_NEUTRAL;
+			if (twinpad_client_take_input(sdk, player, &input) != 0)
+				ApplyInputSnapshot(input);
+		}
+
+		char lineBuffer[64 * 1024];
+		while (twinpad_client_take_line(sdk, lineBuffer, sizeof(lineBuffer)) > 0)
+			DispatchLine(lineBuffer);
+
+		PublishPendingRepeat();
+
+		// CR-053/CR-147: log de la ventana y línea del HUD (~1 s).
+		twinpad_video_metrics::FlushResult result;
+		const bool windowClosed = m_videoMetrics->FlushIfDue(result);
+		if (windowClosed)
+		{
+			cemuLog_log(LogType::Force, "{}", result.summary);
+			m_hudStagesJson = result.stagesJson;
+			m_hudEventsJson = result.eventsJson;
+			const std::string micSummary =
+				m_micChannel->BuildPerfSummary(twinpad_video_metrics::kReportIntervalMs);
+			if (!micSummary.empty())
+				cemuLog_log(LogType::Force, "{}", micSummary);
+		}
+		const uint64_t nowMs = twinpad_video_metrics::NowMs();
+		if (windowClosed || twinpad_video_metrics::HudRefreshDue(nowMs, m_lastHudSentMs))
+		{
+			m_lastHudSentMs = nowMs;
+			const std::string statsLine = twinpad_video_metrics::BuildStatsLine(
+				twinpad_video_metrics::kReportIntervalMs, IsHardwareEncoderActive(),
+				m_lastFrameWidth, m_lastFrameHeight, m_lastFrameWidth, m_lastFrameHeight,
+				m_hudStagesJson, m_hudEventsJson);
+			SendLine(statsLine);
+		}
+
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
 }

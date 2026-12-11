@@ -1,6 +1,6 @@
 #include "Cafe/Twinpad/Channels/TwinpadMicChannel.h"
 
-#include "Cafe/Twinpad/Core/TwinpadTransport.h"
+#include "Cafe/Twinpad/Core/TwinpadBase64.h"
 #include "Cafe/Twinpad/Video/TwinpadYuvConvert.h"
 
 #include "Common/precompiled.h"
@@ -87,7 +87,7 @@ bool TwinpadMicChannel::FeedMicChunk(std::string_view line)
 	}
 	const char* base64Data = document["data"].GetString();
 	std::vector<uint8_t> decoded;
-	if (!twinpad_transport::DecodeBase64Url(base64Data, document["data"].GetStringLength(), decoded))
+	if (!twinpad_base64::DecodeBase64Url(base64Data, document["data"].GetStringLength(), decoded))
 	{
 		MicLogReject("base64url_invalido");
 		return false;

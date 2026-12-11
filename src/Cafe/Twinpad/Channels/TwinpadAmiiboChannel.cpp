@@ -1,7 +1,7 @@
 #include "Cafe/Twinpad/Channels/TwinpadAmiiboChannel.h"
 
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
-#include "Cafe/Twinpad/Core/TwinpadTransport.h"
+#include "Cafe/Twinpad/Core/TwinpadBase64.h"
 #include "Cafe/OS/libs/nn_nfp/nn_nfp.h"
 
 #include "Common/FileStream.h"
@@ -95,7 +95,7 @@ bool ParseTag(std::string_view line, AmiiboTagPayload& out)
 	if (!IsValidUid(uid))
 		return false;
 	std::vector<uint8_t> dump;
-	if (!twinpad_transport::DecodeBase64Url(
+	if (!twinpad_base64::DecodeBase64Url(
 			document["data"].GetString(), document["data"].GetStringLength(), dump))
 		return false;
 	if (dump.size() != kDumpBytes)

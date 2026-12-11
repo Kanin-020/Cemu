@@ -3,17 +3,11 @@ add_library(CemuCafe
   Account/AccountError.h
   Twinpad/Client/TwinpadClient.cpp
   Twinpad/Client/TwinpadClient.h
-  Twinpad/Client/TwinpadClientConnect.cpp
-  Twinpad/Client/TwinpadClientInputLoop.cpp
-  Twinpad/Client/TwinpadClientEncoder.cpp
-  Twinpad/Client/TwinpadClientPipeline.cpp
   Twinpad/Core/TwinpadTypes.h
-  Twinpad/Core/TwinpadTransport.h
-  Twinpad/Core/TwinpadTransport.cpp
+  Twinpad/Core/TwinpadBase64.h
+  Twinpad/Core/TwinpadBase64.cpp
   Twinpad/Video/TwinpadYuvConvert.h
   Twinpad/Video/TwinpadYuvConvert.cpp
-  Twinpad/Video/TwinpadH264.h
-  Twinpad/Video/TwinpadH264.cpp
   Twinpad/Channels/TwinpadMicChannel.h
   Twinpad/Channels/TwinpadMicChannel.cpp
   Twinpad/Channels/TwinpadKeyboardChannel.h
@@ -711,3 +705,11 @@ endif()
 if(WIN32)
 	target_link_libraries(CemuCafe PRIVATE iphlpapi)
 endif()
+
+# CR-182: el wire, el socket, el encoder y los canales media/audio viven en
+# `client-sdk`; Cemu aporta solo sus enganches (captura, mapeo, canales HLE).
+set(TWINPAD_CLIENT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../client-sdk"
+	CACHE PATH "SDK de integración Twinpad (CR-180/CR-182)")
+set(TWINPAD_CLIENT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${TWINPAD_CLIENT_SDK_DIR} ${CMAKE_BINARY_DIR}/twinpad-client-sdk)
+target_link_libraries(CemuCafe PRIVATE twinpad-client)

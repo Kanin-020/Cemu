@@ -1,6 +1,6 @@
 #include "Cafe/Twinpad/Channels/TwinpadKeyboardChannel.h"
 
-#include "Cafe/Twinpad/Core/TwinpadTransport.h"
+#include "Cafe/Twinpad/Core/TwinpadBase64.h"
 
 #include "Common/precompiled.h"
 
@@ -86,7 +86,7 @@ void TwinpadKeyboardChannel::SetDemand(bool on, const uint16_t* text, uint16_t c
 	{
 		m_demandMaxLength.store(std::max<uint16_t>(1, maxLength));
 		const std::string utf8 = Utf16ToUtf8(text, text == nullptr ? 0 : count);
-		const std::string base64 = twinpad_transport::Base64Url(
+		const std::string base64 = twinpad_base64::Base64Url(
 			reinterpret_cast<const uint8_t*>(utf8.data()), utf8.size());
 		std::scoped_lock lock(m_mutex);
 		m_demandTextBase64Url = base64;
@@ -145,7 +145,7 @@ bool TwinpadKeyboardChannel::FeedKeyboardInput(std::string_view line)
 		// El texto completo del form solo viaja con `update` (<= 2048 bytes;
 		// vacio es valido: borra todo el texto del form).
 		std::vector<uint8_t> decoded;
-		if (!twinpad_transport::DecodeBase64Url(text, document["text"].GetStringLength(), decoded))
+		if (!twinpad_base64::DecodeBase64Url(text, document["text"].GetStringLength(), decoded))
 			return false;
 		if (decoded.size() > 2048)
 			return false;

@@ -15,14 +15,11 @@
 #include <thread>
 #include <vector>
 
-// Internal modules of the Twinpad adaptador (canal de teclado y métricas).
-// They are implementation detail: the facade holds them behind unique_ptr and
-// external consumers (gui, HLE, input adapters) must NOT include their
-// headers — they only need TwinpadClient.h + TwinpadTypes.h.
-namespace twinpad_keyboard_channel
-{
-class TwinpadKeyboardChannel;
-}
+// Internal modules of the Twinpad adaptador (métricas del HUD). Son detalle de
+// implementación: la fachada las guarda tras unique_ptr y los consumidores
+// externos (gui, HLE, adaptadores de input) solo necesitan TwinpadClient.h +
+// TwinpadTypes.h. Los canales del wire (teclado, NFC, rumble, audio) los lleva
+// el SDK desde CR-184.
 namespace twinpad_video_metrics
 {
 class TwinpadVideoMetrics;
@@ -30,6 +27,7 @@ class TwinpadVideoMetrics;
 
 struct twinpad_client;
 struct twinpad_input;
+struct twinpad_nfc_tag;
 
 //! Cemu face of Twinpad: the singleton that bridges gamepad input/audio and
 //! camera/mic/keyboard demands between this emulator process and the Twinpad
@@ -102,7 +100,10 @@ class TwinpadClient
 	void PublishCameraRequest(bool on);
 	static std::string MicRequestLine(bool on);
 	void PublishMicRequest(bool on);
-	static std::string KeyboardRequestLine(bool on, const std::string& textBase64Url, uint16_t maxLength);
+	// CR-184: el SDK serializa el `keyboard_request` (texto UTF-8 en base64url)
+	// y lo reenvía al reconectar; aquí solo se declara la demanda.
+	static std::string KeyboardRequestLine(bool on, const char* textUtf8, unsigned textLength,
+		unsigned maxLength);
 	void PublishKeyboardRequest(bool on, const uint16_t* text, uint16_t count, uint16_t maxLength);
 
 	// --- HLE consumers (game threads poll; nothing blocks) -----------------------
@@ -116,9 +117,10 @@ class TwinpadClient
 	static void SetGyroMonitorEnabled(bool enabled) { Instance().m_gyroMonitorEnabled.store(enabled); }
 	bool IsGyroMonitorEnabled() const { return m_gyroMonitorEnabled.load(); }
 	TwinpadInputState GetGyroMonitorState() const;
+	// CR-184: transiciones que validó el SDK, adaptadas al form del emulador.
 	bool ConsumeKeyboardInput(TwinpadKeyboardPending& out);
-	bool FeedKeyboardInput(std::string_view line);
-	bool FeedAmiiboTag(std::string_view line);
+	// CR-184: lectura NFC validada por el SDK, montada en el HLE `nn::nfp`.
+	bool ApplyAmiiboTag(const twinpad_nfc_tag& tag);
 	void RefreshAmiiboPresence();
 	void ResetAmiibo();
 	// CR-183: PCM del SDK. Devuelve false mientras la cola no tenga el colchón
@@ -207,7 +209,6 @@ class TwinpadClient
 	bool m_hasLastFrame = false;
 
 	// Forwarded modules ----------------------------------------------------------
-	std::unique_ptr<twinpad_keyboard_channel::TwinpadKeyboardChannel> m_keyboardChannel;
 	std::unique_ptr<twinpad_video_metrics::TwinpadVideoMetrics> m_videoMetrics;
 	uint64_t m_lastHudSentMs = 0;
 	std::string m_hudStagesJson;

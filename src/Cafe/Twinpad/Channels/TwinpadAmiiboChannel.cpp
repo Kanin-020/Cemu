@@ -1,17 +1,15 @@
 #include "Cafe/Twinpad/Channels/TwinpadAmiiboChannel.h"
 
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
-#include "Cafe/Twinpad/Core/TwinpadBase64.h"
 #include "Cafe/OS/libs/nn_nfp/nn_nfp.h"
 
 #include "Common/FileStream.h"
 #include "Common/precompiled.h"
 #include "config/ActiveSettings.h"
 
-#include <rapidjson/document.h>
-
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -50,75 +48,36 @@ bool EnsureVirtualTagFile(const fs::path& path, const AmiiboTagPayload& payload)
 
 } // namespace
 
-bool IsValidUid(std::string_view uid)
-{
-	if (uid.size() != kUidHexChars)
-		return false;
-	return std::all_of(uid.begin(), uid.end(), [](char c) {
-		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-	});
-}
-
+// CR-126: nombre de la copia virtual por UID (ya validado por el SDK).
 std::string VirtualTagFileName(std::string_view uid)
 {
 	return std::string(uid) + ".bin";
 }
 
-bool ParseTag(std::string_view line, AmiiboTagPayload& out)
+AmiiboTagPayload FromNfcTag(const twinpad_nfc_tag& tag)
 {
-	rapidjson::Document document;
-	document.Parse(line.data(), line.size());
-	if (document.HasParseError() || !document.IsObject())
-		return false;
-	if (!document.HasMember("type") || !document["type"].IsString()
-		|| std::string_view(document["type"].GetString()) != "amiibo_tag")
-		return false;
-	if (!document.HasMember("present") || !document["present"].IsBool())
-		return false;
-
-	// CR-126: `present:false` no lleva `uid` ni `data`; con true lleva ambos.
-	const bool present = document["present"].GetBool();
-	if (!present)
+	AmiiboTagPayload payload;
+	payload.present = tag.present != 0;
+	if (payload.present)
 	{
-		if (document.MemberCount() != 2)
-			return false;
-		out = AmiiboTagPayload{};
-		return true;
+		payload.uid.assign(tag.uid, strnlen(tag.uid, sizeof(tag.uid)));
+		std::copy_n(tag.data, kNfcDataBytes, payload.nfcData.begin());
 	}
-	if (document.MemberCount() != 4)
-		return false;
-	if (!document.HasMember("uid") || !document["uid"].IsString()
-		|| !document.HasMember("data") || !document["data"].IsString())
-		return false;
-
-	std::string uid(document["uid"].GetString(), document["uid"].GetStringLength());
-	if (!IsValidUid(uid))
-		return false;
-	std::vector<uint8_t> dump;
-	if (!twinpad_base64::DecodeBase64Url(
-			document["data"].GetString(), document["data"].GetStringLength(), dump))
-		return false;
-	if (dump.size() != kDumpBytes)
-		return false;
-
-	out = AmiiboTagPayload{};
-	out.present = true;
-	out.uid = std::move(uid);
-	std::copy_n(dump.begin(), kNfcDataBytes, out.nfcData.begin());
-	return true;
+	return payload;
 }
 
 } // namespace twinpad_amiibo_channel
 
-// CR-126: aplica una lectura NFC validada al HLE `nn::nfp`. La copia virtual
-// vive en el userData de Cemu y los cambios del juego van a esa copia.
-bool TwinpadClient::FeedAmiiboTag(std::string_view line)
+// CR-126/CR-184: aplica una lectura NFC validada por el SDK al HLE `nn::nfp`.
+// La copia virtual vive en el userData de Cemu y los cambios del juego van a
+// esa copia.
+bool TwinpadClient::ApplyAmiiboTag(const twinpad_nfc_tag& tag)
 {
 	using namespace twinpad_amiibo_channel;
 
-	AmiiboTagPayload payload;
-	if (!ParseTag(line, payload))
-		return false;
+	// CR-184: el SDK ya valido el mensaje `amiibo_tag` del wire; aqui solo se
+	// proyecta el dato crudo sobre el tag virtual de `nn::nfp`.
+	const AmiiboTagPayload payload = FromNfcTag(tag);
 
 	std::scoped_lock lock(twinpad_amiibo_channel::s_amiiboMutex);
 	if (!payload.present)

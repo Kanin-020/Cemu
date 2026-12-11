@@ -1,7 +1,6 @@
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
 #include "Cafe/CafeSystem.h"
 
-#include "Cafe/Twinpad/Channels/TwinpadKeyboardChannel.h"
 #include "Cafe/Twinpad/Core/TwinpadBase64.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
@@ -21,8 +20,8 @@
 // encoder (hardware/OpenH264), el canal media 8426 y el audio 8422 los lleva
 // la librería. Este TU conserva lo propio de Cemu: captura del DRC con su
 // conversión de formato, repetición del último frame (CR-036), mapeo de
-// input, cola de motion (CR-045), canales de cámara/mic/teclado/amiibo y las
-// métricas por etapa del HUD (CR-053/CR-147).
+// input, cola de motion (CR-045), canales de cámara/NFC/teclado y las métricas
+// por etapa del HUD (CR-053/CR-147).
 // ---------------------------------------------------------------------------
 
 namespace
@@ -127,7 +126,6 @@ TwinpadClient& TwinpadClient::Instance()
 
 TwinpadClient::TwinpadClient()
 {
-	m_keyboardChannel = std::make_unique<twinpad_keyboard_channel::TwinpadKeyboardChannel>();
 	m_videoMetrics = std::make_unique<twinpad_video_metrics::TwinpadVideoMetrics>();
 	// CR-1a: único punto de contacto con CafeSystem del módulo; inyectado.
 	SetTitleRunningPredicate([] { return CafeSystem::IsTitleRunning(); });
@@ -428,11 +426,13 @@ void TwinpadClient::PublishAudioBlock(const int16_t* samples, size_t samplesPerC
 
 void TwinpadClient::PublishRumble(const uint8_t* pattern, uint8_t length)
 {
-	if (!pattern || length == 0 || !m_connected.load())
+	// CR-184: el SDK serializa `rumble` (base64url y rango 0…120); con longitud
+	// 0 el Servidor detiene el motor.
+	if (!m_connected.load())
 		return;
-	const std::string line = "{\"type\":\"rumble\",\"length\":" + std::to_string(length)
-		+ ",\"data\":\"" + Base64Url(pattern, length) + "\"}";
-	SendLine(line);
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk)
+		twinpad_client_publish_rumble(m_sdk, pattern, length);
 }
 
 // --- Camera / mic / keyboard demands -----------------------------------------
@@ -465,35 +465,105 @@ void TwinpadClient::PublishMicRequest(bool on)
 		twinpad_client_set_mic_demand(m_sdk, on ? 1 : 0);
 }
 
-std::string TwinpadClient::KeyboardRequestLine(bool on, const std::string& textBase64Url,
-	uint16_t maxLength)
+std::string TwinpadClient::KeyboardRequestLine(bool on, const char* textUtf8, unsigned textLength,
+	unsigned maxLength)
 {
-	if (!on)
-		return "{\"type\":\"keyboard_request\",\"on\":false}";
-	return "{\"type\":\"keyboard_request\",\"on\":true,\"text\":\"" + textBase64Url
-		+ "\",\"max_length\":" + std::to_string(maxLength) + "}";
+	// CR-184: mismo serializador que usa el SDK para publicar la demanda.
+	char buffer[8 * 1024];
+	const unsigned long written = twinpad_client_build_keyboard_request_line(on ? 1 : 0,
+		textUtf8, textLength, maxLength, buffer, sizeof(buffer));
+	return written > 0 ? std::string(buffer, written) : std::string();
 }
 
 void TwinpadClient::PublishKeyboardRequest(bool on, const uint16_t* text, uint16_t count,
 	uint16_t maxLength)
 {
-	m_keyboardChannel->SetDemand(on, text, count, maxLength);
+	// CR-044/CR-184: el form del swkbd es UTF-16; el wire lleva el texto completo
+	// en UTF-8 (base64url). El SDK lo serializa y lo reenvía al reconectar, así
+	// que Cemu solo declara la demanda con el texto vigente.
 	m_keyboardDemandOn.store(on);
-	if (!m_connected.load())
-		return;
-	const std::string textBase64Url = on ? m_keyboardChannel->GetKeyboardDemandTextBase64Url()
-		: std::string();
-	SendLine(KeyboardRequestLine(on, textBase64Url, m_keyboardChannel->GetKeyboardDemandMaxLength()));
+	std::string utf8;
+	if (on)
+	{
+		const size_t units = text == nullptr ? 0 : count;
+		utf8.reserve(units);
+		for (size_t i = 0; i < units; ++i)
+		{
+			const uint32_t c = text[i];
+			if (c < 0x80)
+				utf8.push_back(static_cast<char>(c));
+			else if (c < 0x800)
+			{
+				utf8.push_back(static_cast<char>(0xC0 | (c >> 6)));
+				utf8.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+			}
+			else
+			{
+				utf8.push_back(static_cast<char>(0xE0 | (c >> 12)));
+				utf8.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+				utf8.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+			}
+		}
+	}
+	std::scoped_lock lock(m_sdkMutex);
+	if (m_sdk)
+		twinpad_client_set_keyboard_demand(m_sdk, on ? 1 : 0, utf8.data(),
+			static_cast<unsigned>(utf8.size()), maxLength);
 }
 
 bool TwinpadClient::ConsumeKeyboardInput(TwinpadKeyboardPending& out)
 {
-	return m_keyboardChannel->ConsumeKeyboardInput(out);
-}
+	// CR-184: el SDK valida `keyboard_input`; aquí solo se adapta el texto UTF-8
+	// al form UTF-16 del emulador.
+	twinpad_client* sdk = nullptr;
+	{
+		std::scoped_lock lock(m_sdkMutex);
+		sdk = m_sdk;
+	}
+	twinpad_keyboard_input input{};
+	if (!sdk || twinpad_client_take_keyboard(sdk, &input) == 0)
+		return false;
 
-bool TwinpadClient::FeedKeyboardInput(std::string_view line)
-{
-	return m_keyboardChannel->FeedKeyboardInput(line);
+	switch (input.action)
+	{
+	case TWINPAD_KEYBOARD_CONFIRM: out.action = TwinpadKeyboardPending::Action::Confirm; break;
+	case TWINPAD_KEYBOARD_CANCEL: out.action = TwinpadKeyboardPending::Action::Cancel; break;
+	default: out.action = TwinpadKeyboardPending::Action::Update; break;
+	}
+	out.text.clear();
+	if (out.action != TwinpadKeyboardPending::Action::Update)
+		return true;
+
+	// UTF-8 válido (lo garantizó el SDK), sin sobrelargos.
+	const auto* bytes = input.text;
+	const size_t size = strnlen(reinterpret_cast<const char*>(bytes), sizeof(input.text));
+	out.text.reserve(size);
+	for (size_t i = 0; i < size;)
+	{
+		const uint8_t b0 = bytes[i];
+		if (b0 < 0x80)
+		{
+			out.text.push_back(b0);
+			i += 1;
+		}
+		else if ((b0 & 0xE0) == 0xC0 && i + 1 < size)
+		{
+			out.text.push_back(static_cast<uint16_t>(
+				((b0 & 0x1F) << 6) | (bytes[i + 1] & 0x3F)));
+			i += 2;
+		}
+		else if ((b0 & 0xF0) == 0xE0 && i + 2 < size)
+		{
+			out.text.push_back(static_cast<uint16_t>(
+				((b0 & 0x0F) << 12) | ((bytes[i + 1] & 0x3F) << 6) | (bytes[i + 2] & 0x3F)));
+			i += 3;
+		}
+		else
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 bool TwinpadClient::ConsumeMicSamples(int16_t* dst, size_t count)
@@ -677,21 +747,16 @@ void TwinpadClient::DispatchLine(const std::string& line)
 		TwinpadCameraDecoder::Instance().DecodeLine(line);
 	// CR-035/CR-183: el `mic_chunk` lo consume el SDK (cola 32 kHz); el host
 	// solo lee con `read_mic`, así que aquí no se parsea.
-	// CR-044: texto/acción del IME del teléfono; validación estricta.
-	else if (type == "keyboard_input")
-		m_keyboardChannel->FeedKeyboardInput(line);
-	// CR-126: lectura NFC del teléfono; monta/desmonta el tag virtual.
-	else if (type == "amiibo_tag")
-		FeedAmiiboTag(line);
+	// CR-044/CR-126/CR-184: `keyboard_input` y `amiibo_tag` los consume el SDK
+	// (colas propias); el host los recoge por `take_keyboard`/`take_nfc`.
 }
 
 void TwinpadClient::ResendDemandsAfterConnect()
 {
+	// CR-184: el SDK reenvía solo la demanda de teclado y de micrófono; aquí
+	// queda la cámara, que el host sigue publicando.
 	if (m_cameraDemandOn.load())
 		SendLine(CameraRequestLine(true));
-	if (m_keyboardDemandOn.load() && m_keyboardChannel->IsKeyboardDemandOn())
-		SendLine(KeyboardRequestLine(true, m_keyboardChannel->GetKeyboardDemandTextBase64Url(),
-			m_keyboardChannel->GetKeyboardDemandMaxLength()));
 }
 
 void TwinpadClient::PublishPendingRepeat()
@@ -758,6 +823,10 @@ void TwinpadClient::PollLoop()
 				m_hasFreshMotionInput = false;
 			}
 		}
+		// CR-184: lecturas NFC que validó el SDK, al HLE `nn::nfp`.
+		twinpad_nfc_tag tag{};
+		while (connected && twinpad_client_take_nfc(sdk, &tag) != 0)
+			ApplyAmiiboTag(tag);
 		if (connected)
 			RefreshAmiiboPresence();
 

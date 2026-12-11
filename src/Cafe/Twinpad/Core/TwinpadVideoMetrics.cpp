@@ -1,5 +1,7 @@
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 
+#include "twinpad_client.h"
+
 #include "Common/precompiled.h"
 
 #include <chrono>
@@ -27,17 +29,14 @@ std::string BuildStatsLine(uint64_t windowMs, bool hardwareActive, uint16_t inpu
 	uint16_t inputHeight, uint16_t outputWidth, uint16_t outputHeight, const std::string& stagesJson,
 	const std::string& eventsJson)
 {
-	std::string line = "{\"type\":\"video_stage_stats\",";
-	line += "\"window_ms\":" + std::to_string(windowMs);
-	line += ",\"hw\":" + std::string(hardwareActive ? "true" : "false");
-	line += ",\"in_w\":" + std::to_string(inputWidth);
-	line += ",\"in_h\":" + std::to_string(inputHeight);
-	line += ",\"out_w\":" + std::to_string(outputWidth);
-	line += ",\"out_h\":" + std::to_string(outputHeight);
-	line += ",\"stages\":[" + stagesJson + "]";
-	line += ",\"events\":[" + eventsJson + "]";
-	line += '}';
-	return line;
+	// CR-184: el SDK serializa el `video_stage_stats`; Cemu aporta los
+	// fragmentos de sus etapas y su geometría.
+	std::string buffer(512 + stagesJson.size() + eventsJson.size(), '\0');
+	if (twinpad_client_build_stats_line(windowMs, hardwareActive ? 1 : 0, inputWidth,
+			inputHeight, outputWidth, outputHeight, stagesJson.c_str(), eventsJson.c_str(),
+			buffer.data(), buffer.size()) == 0)
+		return {};
+	return std::string(buffer.c_str());
 }
 
 void TwinpadVideoMetrics::RestartWindow()

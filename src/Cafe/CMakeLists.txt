@@ -8,8 +8,6 @@ add_library(CemuCafe
   Twinpad/Core/TwinpadBase64.cpp
   Twinpad/Video/TwinpadYuvConvert.h
   Twinpad/Video/TwinpadYuvConvert.cpp
-  Twinpad/Channels/TwinpadKeyboardChannel.h
-  Twinpad/Channels/TwinpadKeyboardChannel.cpp
   Twinpad/Channels/TwinpadAmiiboChannel.h
   Twinpad/Channels/TwinpadAmiiboChannel.cpp
   Twinpad/Core/TwinpadVideoMetrics.h

@@ -1,4 +1,5 @@
 #include "Common/precompiled.h"
+#include <twinpad_client.h>
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
@@ -141,6 +142,55 @@ void TwinpadClient_announce_test()
 	const std::string announce = TwinpadClient::AnnounceLine();
 	cemu_assert_debug(announce == R"announce({"type":"game_announce","game_id":"cemu","game_name":"Cemu (experimental)","capabilities":["second_screen","audio","input_consumption"]})announce");
 	cemu_assert_debug(announce.find('\n') == std::string::npos);
+}
+
+// TEST-0292 — verifies SPEC-006 §7 (CR-106/CR-182): el snapshot que el SDK
+// repite en cada sondeo se deduplica por `seq` idéntico, pero un `seq` menor
+// tras `input_reset` (misma conexión o título nuevo) sí se aplica. Antes el
+// filtro `<=` dejaba los controles muertos al reiniciarse la secuencia.
+void TwinpadClient_input_snapshot_test()
+{
+	auto& client = TwinpadClient::Instance();
+	{
+		std::scoped_lock lock(client.m_inputMutex);
+		client.m_inputStates = {};
+		client.m_hasInputSeq = {};
+		client.m_pendingMotionSamples.clear();
+	}
+
+	twinpad_input input{};
+	input.player = 1;
+	input.dpad = TWINPAD_DPAD_NEUTRAL;
+	input.seq = 100;
+	input.buttons = 0x0100;
+	input.has_motion = 1;
+	input.motion_timestamp_us = 1'000'000;
+	client.ApplyInputSnapshot(input);
+	cemu_assert_debug(client.m_inputStates[0].seq == 100);
+	cemu_assert_debug(client.m_pendingMotionSamples.size() == 1);
+
+	// `take_input` devuelve el mismo snapshot en cada poll: no debe duplicar
+	// muestras de motion ni reescribir el estado.
+	client.ApplyInputSnapshot(input);
+	cemu_assert_debug(client.m_pendingMotionSamples.size() == 1);
+
+	// Sesión nueva sin reconectar el socket: el SDK limpia su filtro con
+	// `input_reset` y la secuencia vuelve a empezar; el adaptador debe aceptarla.
+	input.seq = 0;
+	input.buttons = 0x0200;
+	input.motion_timestamp_us = 1'020'000;
+	client.ApplyInputSnapshot(input);
+	cemu_assert_debug(client.m_inputStates[0].seq == 0);
+	cemu_assert_debug(client.m_inputStates[0].buttons == 0x0200);
+	cemu_assert_debug(client.m_pendingMotionSamples.size() == 2);
+	cemu_assert_debug(client.m_pendingMotionSamples.back().seq == 0);
+
+	{
+		std::scoped_lock lock(client.m_inputMutex);
+		client.m_inputStates = {};
+		client.m_hasInputSeq = {};
+		client.m_pendingMotionSamples.clear();
+	}
 }
 
 // TEST-0103 — verifies SPEC-006 (CR-035/CR-183): la demanda de micrófono usa

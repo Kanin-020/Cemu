@@ -40,6 +40,7 @@ class TwinpadClient
 	friend void TwinpadGyroMonitor_test();
 	friend void TwinpadMotionMapper_test();
 	friend void TwinpadMotionQueue_test();
+	friend void TwinpadClient_input_snapshot_test();
 	friend void TwinpadClient_mic_test();
 	friend void TwinpadClient_keyboard_test();
 	friend void TwinpadClient_camera_request_test();
@@ -63,8 +64,6 @@ class TwinpadClient
 	// --- Capture / encoder configuration (menu + HLE callers) -------------------
 	//! Estado del backend por hardware que reporta el SDK (CR-020/CR-041).
 	bool IsHardwareEncoderActive();
-	//! Preferencia de aceleración por hardware; el SDK recrea el encoder.
-	void SetHardwareAccelerationEnabled(bool enabled);
 	void SetCaptureGamePad(bool enabled) { m_captureGamePad.store(enabled); }
 	bool IsCaptureEnabled() const { return m_captureGamePad.load(); }
 
@@ -149,7 +148,6 @@ class TwinpadClient
 	std::atomic<bool> m_captureGamePad{true};
 	std::atomic<bool> m_connected{false};
 	std::atomic<bool> m_gyroMonitorEnabled{false};
-	std::atomic<bool> m_hardwareAccelerationEnabled{true};
 
 	// Cliente del SDK (C ABI). Nulo mientras no hay título activo.
 	mutable std::mutex m_sdkMutex;
@@ -192,6 +190,7 @@ class TwinpadClient
 void TwinpadGyroMonitor_test();
 void TwinpadMotionMapper_test();
 void TwinpadMotionQueue_test();
+void TwinpadClient_input_snapshot_test();
 void TwinpadClient_mic_test();
 void TwinpadClient_keyboard_test();
 void TwinpadClient_camera_request_test();

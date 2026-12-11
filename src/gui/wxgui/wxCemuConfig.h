@@ -80,7 +80,6 @@ struct wxCemuConfig
 	ConfigValue<bool> fullscreen_menubar{false};
 	ConfigValue<bool> feral_gamemode{false};
 	ConfigValue<bool> twinpad_show_gyro_monitor{false};
-	ConfigValue<bool> twinpad_hardware_acceleration{true};
 
 	// max 15 entries
 	static constexpr size_t kMaxRecentEntries = 15;

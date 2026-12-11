@@ -53,10 +53,10 @@ std::string LineType(const std::string& line)
 	return line.substr(quote + 1, end - quote - 1);
 }
 
-// CR-050: volcado del primer RGB convertido de cada clave (formato,w,h) a
+// CR-050: volcado del primer RGBA convertido de cada clave (formato,w,h) a
 // TWINPAD_CAPTURE_DUMP_DIR (máx. 6 dumps por sesión); evidencia de
 // canal/gamma/pitch sin tocar la ruta de producción.
-void TwinpadCaptureDump(const std::vector<uint8_t>& rgb, uint16_t width, uint16_t height,
+void TwinpadCaptureDump(const std::vector<uint8_t>& rgba, uint16_t width, uint16_t height,
 	TwinpadPixelFormat format)
 {
 	static std::unordered_set<uint64_t> dumpedKeys;
@@ -79,6 +79,13 @@ void TwinpadCaptureDump(const std::vector<uint8_t>& rgb, uint16_t width, uint16_
 	if (!file.is_open())
 		return;
 	file << "P6\n" << width << " " << height << "\n255\n";
+	std::vector<uint8_t> rgb(static_cast<size_t>(width) * height * 3);
+	for (size_t pixel = 0; pixel < static_cast<size_t>(width) * height; ++pixel)
+	{
+		rgb[pixel * 3] = rgba[pixel * 4];
+		rgb[pixel * 3 + 1] = rgba[pixel * 4 + 1];
+		rgb[pixel * 3 + 2] = rgba[pixel * 4 + 2];
+	}
 	file.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
 }
 
@@ -142,7 +149,6 @@ bool TwinpadClient::Start(bool captureGamePad)
 		m_running.store(false);
 		return false;
 	}
-	twinpad_client_set_hardware_encoder(client, m_hardwareAccelerationEnabled.load() ? 1 : 0);
 	{
 		std::scoped_lock lock(m_sdkMutex);
 		m_sdk = client;
@@ -232,14 +238,6 @@ bool TwinpadClient::IsHardwareEncoderActive()
 	return twinpad_client_hardware_encoder_active(m_sdk) != 0;
 }
 
-void TwinpadClient::SetHardwareAccelerationEnabled(bool enabled)
-{
-	m_hardwareAccelerationEnabled.store(enabled);
-	std::scoped_lock lock(m_sdkMutex);
-	if (m_sdk)
-		twinpad_client_set_hardware_encoder(m_sdk, enabled ? 1 : 0);
-}
-
 // --- Publishers ---------------------------------------------------------------
 
 void TwinpadClient::PublishGamePadFrame(std::vector<uint8_t>&& pixels, uint16_t width,
@@ -255,62 +253,48 @@ void TwinpadClient::PublishGamePadFrame(std::vector<uint8_t>&& pixels, uint16_t 
 	RecordVideoEvent(TwinpadVideoMetricEvent::FRAME_QUEUED);
 	const auto convertStarted = std::chrono::steady_clock::now();
 
-	// Normalizar a RGB8 (el SDK espera RGBA; la escala se hace en RGB).
-	std::vector<uint8_t> rgb;
+	// El SDK espera RGBA. Se convierte en una sola pasada desde el formato del
+	// DRC (RGB/RGBA/BGRA, unorm o sRGB) para no materializar un RGB intermedio.
+	const size_t pixelCount = static_cast<size_t>(width) * height;
 	const bool swapBr = format == TwinpadPixelFormat::Bgra8 || format == TwinpadPixelFormat::Bgra8Srgb;
 	const bool applySrgb = format == TwinpadPixelFormat::Rgb8Srgb
 		|| format == TwinpadPixelFormat::Rgba8Srgb || format == TwinpadPixelFormat::Bgra8Srgb;
-	if (bytesPerPixel == 3)
+	std::vector<uint8_t> rgba(pixelCount * 4);
+	for (size_t pixel = 0; pixel < pixelCount; ++pixel)
 	{
-		rgb.resize(pixels.size());
-		if (applySrgb)
-			std::transform(pixels.begin(), pixels.end(), rgb.begin(), twinpad_yuv::SrgbToRgb);
-		else
-			rgb = std::move(pixels);
-	}
-	else
-	{
-		const size_t pixelCount = static_cast<size_t>(width) * height;
-		rgb.resize(pixelCount * 3);
-		for (size_t pixel = 0; pixel < pixelCount; ++pixel)
+		const size_t source = pixel * bytesPerPixel;
+		const size_t destination = pixel * 4;
+		for (size_t channel = 0; channel < 3; ++channel)
 		{
-			const size_t source = pixel * 4;
-			const size_t destination = pixel * 3;
-			for (size_t channel = 0; channel < 3; ++channel)
-			{
-				const size_t sourceChannel = swapBr && channel == 0 ? 2 : swapBr && channel == 2 ? 0 : channel;
-				const uint8_t value = pixels[source + sourceChannel];
-				rgb[destination + channel] = applySrgb ? twinpad_yuv::SrgbToRgb(value) : value;
-			}
+			const size_t sourceChannel = swapBr && channel == 0 ? 2 : swapBr && channel == 2 ? 0 : channel;
+			const uint8_t value = pixels[source + sourceChannel];
+			rgba[destination + channel] = applySrgb ? twinpad_yuv::SrgbToRgb(value) : value;
 		}
+		rgba[destination + 3] = 255;
 	}
 
 	// La resolución de `video_config` la aplica el SDK (CR-182); aquí solo se
 	// normaliza el formato de píxel que publica el DRC.
-	TwinpadCaptureDump(rgb, width, height, format);
+	TwinpadCaptureDump(rgba, width, height, format);
 	RecordVideoMetric(TwinpadVideoMetricStage::PIXEL_CONVERT,
 		std::chrono::duration_cast<std::chrono::nanoseconds>(
 			std::chrono::steady_clock::now() - convertStarted).count());
 
-	std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4);
-	for (size_t pixel = 0; pixel < static_cast<size_t>(width) * height; ++pixel)
 	{
-		rgba[pixel * 4] = rgb[pixel * 3];
-		rgba[pixel * 4 + 1] = rgb[pixel * 3 + 1];
-		rgba[pixel * 4 + 2] = rgb[pixel * 3 + 2];
-		rgba[pixel * 4 + 3] = 255;
+		std::scoped_lock lock(m_sdkMutex);
+		if (m_sdk)
+			twinpad_client_publish_frame(m_sdk, rgba.data(), width, height);
 	}
+	// El frame repetido conserva una copia propia; intercambiar evita otra copia
+	// completa de 1080p en cada frame (el SDK ya copió el suyo al publicar).
 	{
 		std::scoped_lock lock(m_frameMutex);
-		m_lastFrameRgba = rgba;
+		m_lastFrameRgba.swap(rgba);
 		m_lastFrameWidth = width;
 		m_lastFrameHeight = height;
 		m_hasLastFrame = true;
 		m_lastFramePublished = std::chrono::steady_clock::now();
 	}
-	std::scoped_lock lock(m_sdkMutex);
-	if (m_sdk)
-		twinpad_client_publish_frame(m_sdk, rgba.data(), width, height);
 }
 
 void TwinpadClient::PublishAudioBlock(const int16_t* samples, size_t samplesPerChannel,
@@ -553,7 +537,11 @@ void TwinpadClient::ApplyInputSnapshot(const twinpad_input& input)
 		return;
 	const size_t playerIndex = input.player - 1;
 	std::scoped_lock lock(m_inputMutex);
-	if (m_hasInputSeq[playerIndex] && input.seq <= m_inputStates[playerIndex].seq)
+	// CR-106/CR-182: el SDK ya filtra `seq` por jugador y limpia su filtro con
+	// `input_reset` (sesión nueva sin reconectar el socket). Aquí solo se
+	// descarta el snapshot IDÉNTICO que `take_input` repite en cada sondeo; un
+	// `seq` menor es válido tras el reset y antes se descartaba por error.
+	if (m_hasInputSeq[playerIndex] && input.seq == m_inputStates[playerIndex].seq)
 		return;
 
 	TwinpadInputState state{};

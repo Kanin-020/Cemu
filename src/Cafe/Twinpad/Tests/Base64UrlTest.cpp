@@ -5,30 +5,6 @@
 #include "Cafe/Twinpad/Video/TwinpadYuvConvert.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 
-#include <initializer_list>
-
-namespace
-{
-std::string Base64UrlReference(const uint8_t* data, size_t size)
-{
-	static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-	std::string encoded;
-	for (size_t index = 0; index < size; index += 3)
-	{
-		const uint32_t block = (static_cast<uint32_t>(data[index]) << 16)
-			| (index + 1 < size ? static_cast<uint32_t>(data[index + 1]) << 8 : 0)
-			| (index + 2 < size ? static_cast<uint32_t>(data[index + 2]) : 0);
-		encoded.push_back(alphabet[(block >> 18) & 63]);
-		encoded.push_back(alphabet[(block >> 12) & 63]);
-		if (index + 1 < size)
-			encoded.push_back(alphabet[(block >> 6) & 63]);
-		if (index + 2 < size)
-			encoded.push_back(alphabet[block & 63]);
-	}
-	return encoded;
-}
-}
-
 void VulkanRenderer_twinpad_readback_test()
 {
 	// TEST-075 — verifies SPEC-003: completed Twinpad readbacks are chosen newest-first without waiting.
@@ -59,28 +35,6 @@ void VulkanRenderer_twinpad_readback_test()
 	const size_t noCompletedSlot = VulkanRenderer::FindOldestCompletedTwinpadReadbackSlot(slots, 13);
 	cemu_assert_debug(noCompletedSlot == slots.size());
 	cemu_assert_debug(noCompletedSlot != 2);
-}
-
-
-
-void TwinpadClient_base64url_test()
-{
-	const auto encode = [](std::initializer_list<uint8_t> bytes) {
-		return TwinpadClient::Base64Url(bytes.begin(), bytes.size());
-	};
-	cemu_assert_debug(encode({}) == "");
-	cemu_assert_debug(encode({0x66}) == "Zg");
-	cemu_assert_debug(encode({0x66, 0x6f}) == "Zm8");
-	cemu_assert_debug(encode({0x66, 0x6f, 0x6f}) == "Zm9v");
-	cemu_assert_debug(encode({0xfb, 0xff}) == "-_8");
-
-	std::vector<uint8_t> frame(1280 * 720 * 3);
-	for (size_t index = 0; index < frame.size(); ++index)
-		frame[index] = static_cast<uint8_t>((index * 37 + index / 19) % 256);
-	const auto encoded = TwinpadClient::Base64Url(frame.data(), frame.size());
-	cemu_assert_debug(encoded == Base64UrlReference(frame.data(), frame.size()));
-	cemu_assert_debug(encoded.size() == (frame.size() * 4 + 2) / 3);
-	cemu_assert_debug(encoded.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") == std::string::npos);
 }
 
 void TwinpadClient_hud_line_test(); // CR-147 (TEST-0258)

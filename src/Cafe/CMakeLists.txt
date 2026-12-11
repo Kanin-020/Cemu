@@ -4,8 +4,6 @@ add_library(CemuCafe
   Twinpad/Client/TwinpadClient.cpp
   Twinpad/Client/TwinpadClient.h
   Twinpad/Core/TwinpadTypes.h
-  Twinpad/Core/TwinpadBase64.h
-  Twinpad/Core/TwinpadBase64.cpp
   Twinpad/Video/TwinpadYuvConvert.h
   Twinpad/Video/TwinpadYuvConvert.cpp
   Twinpad/Channels/TwinpadAmiiboChannel.h

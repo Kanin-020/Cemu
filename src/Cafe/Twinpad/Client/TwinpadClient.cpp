@@ -1,7 +1,6 @@
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
 #include "Cafe/CafeSystem.h"
 
-#include "Cafe/Twinpad/Core/TwinpadBase64.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
 #include "Cafe/Twinpad/Video/TwinpadYuvConvert.h"
@@ -20,7 +19,7 @@
 // encoder (hardware/OpenH264), el canal media 8426 y el audio 8422 los lleva
 // la librería. Este TU conserva lo propio de Cemu: captura del DRC con su
 // conversión de formato, repetición del último frame (CR-036), mapeo de
-// input, cola de motion (CR-045), canales de cámara/NFC/teclado y las métricas
+// input, cola de motion (CR-045), canal de cámara, montaje NFC y las métricas
 // por etapa del HUD (CR-053/CR-147).
 // ---------------------------------------------------------------------------
 
@@ -137,11 +136,6 @@ TwinpadClient::~TwinpadClient()
 }
 
 // --- Helpers compartidos ------------------------------------------------------
-
-std::string TwinpadClient::Base64Url(const uint8_t* data, size_t size)
-{
-	return twinpad_base64::Base64Url(data, size);
-}
 
 std::vector<uint8_t> TwinpadClient::ScaleRgb(const std::vector<uint8_t>& rgb, uint16_t width,
 	uint16_t height, uint16_t targetWidth, uint16_t targetHeight)

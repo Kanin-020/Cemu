@@ -12,7 +12,6 @@
 #include <cstring>
 #include <mutex>
 #include <string_view>
-#include <vector>
 
 namespace twinpad_amiibo_channel
 {

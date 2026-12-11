@@ -11,7 +11,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -30,13 +29,13 @@ struct twinpad_input;
 struct twinpad_nfc_tag;
 
 //! Cemu face of Twinpad: the singleton that bridges gamepad input/audio and
-//! camera/mic/keyboard demands between this emulator process and the Twinpad
-//! host.
+//! camera/mic demands plus NFC tags between this emulator process and the
+//! Twinpad host.
 //!
 //! Desde CR-182 el wire, el socket, el encoder (hardware/OpenH264), el canal
 //! media binario 8426 y el audio 8422 viven en `client-sdk`; este adaptador
 //! solo conserva lo suyo: captura del DRC, mapeo de input, fusión de motion,
-//! canal de cámara, canales de mic/teclado/amiibo y métricas por etapa.
+//! canal de cámara, demanda de micrófono, montaje NFC y métricas por etapa.
 class TwinpadClient
 {
 	friend void TwinpadGyroMonitor_test();
@@ -133,7 +132,6 @@ class TwinpadClient
 	uint64_t GetLastFrameSentMs() const { return m_lastFrameSentMs.load(); }
 
 	// --- Shared codec helpers ----------------------------------------------------
-	static std::string Base64Url(const uint8_t* data, size_t size);
 	static std::vector<uint8_t> ScaleRgb(const std::vector<uint8_t>& rgb, uint16_t width,
 		uint16_t height, uint16_t targetWidth, uint16_t targetHeight);
 
@@ -231,7 +229,6 @@ namespace twinpad_cadence
 
 // Free-function tests (white-box friends).
 void TwinpadClient_cadence_test();
-void TwinpadClient_base64url_test();
 void TwinpadGyroMonitor_test();
 void TwinpadMotionMapper_test();
 void TwinpadMotionQueue_test();

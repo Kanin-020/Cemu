@@ -163,7 +163,6 @@ void InputManager_twinpad_vpad_test();
 void TwinpadMotionMapper_test();
 void TwinpadMotionQueue_test();
 void TwinpadGyroMonitor_test();
-void TwinpadClient_base64url_test();
 void TwinpadClient_camera_request_test();
 void TwinpadClient_announce_test(); // CR-178 (TEST-0289)
 void TwinpadYuv_fit_test(); // CR-179 (TEST-0290)
@@ -187,7 +186,6 @@ void UnitTests()
 	TwinpadMotionMapper_test();
 	TwinpadMotionQueue_test();
 	TwinpadGyroMonitor_test();
-	TwinpadClient_base64url_test();
 	TwinpadClient_camera_request_test();
 	TwinpadClient_announce_test();
 	TwinpadYuv_fit_test();

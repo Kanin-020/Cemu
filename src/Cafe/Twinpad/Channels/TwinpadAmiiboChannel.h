@@ -17,12 +17,6 @@
 namespace twinpad_amiibo_channel
 {
 
-// CR-126: UID NTAG215 de 7 bytes en hex minuscula.
-constexpr size_t kUidHexChars = 14;
-
-// CR-126: volcado NTAG215 completo (135 paginas x 4 B).
-constexpr size_t kDumpBytes = 540;
-
 // CR-126: memoria NTAG215 que consume Cemu (`sizeof(AmiiboRawNFCData)`).
 constexpr size_t kNfcDataBytes = 532;
 

@@ -6,7 +6,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -44,7 +43,6 @@ class TwinpadClient
 	friend void TwinpadClient_mic_test();
 	friend void TwinpadClient_keyboard_test();
 	friend void TwinpadClient_camera_request_test();
-	friend void TwinpadClient_drc_scale_test();
 
   public:
 	//! Thread-safe access to the singleton instance.
@@ -65,20 +63,8 @@ class TwinpadClient
 	// --- Capture / encoder configuration (menu + HLE callers) -------------------
 	//! Estado del backend por hardware que reporta el SDK (CR-020/CR-041).
 	bool IsHardwareEncoderActive();
-	//! Reinicia el encoder del SDK; el siguiente frame vuelve a pedir IDR.
-	void ResetVideoEncoder();
-	//! Bitrate objetivo en kbps (CR-027); lo aplica el SDK con `video_config`.
-	void SetCaptureBitrate(uint32_t bitrateKbps);
-	uint32_t GetCaptureBitrate() const { return m_captureBitrate.load(); }
-	//! Resolución de emisión del DRC (CR-030; 0 = nativa).
-	void SetCaptureResolution(uint32_t width, uint32_t height);
-	uint32_t GetCaptureRequestWidth() const { return static_cast<uint32_t>(m_captureResolution.load()); }
-	uint32_t GetCaptureRequestHeight() const { return static_cast<uint32_t>(m_captureResolution.load() >> 32); }
 	//! Preferencia de aceleración por hardware; el SDK recrea el encoder.
 	void SetHardwareAccelerationEnabled(bool enabled);
-	bool IsHardwareAccelerationEnabled() const { return m_hardwareAccelerationEnabled.load(); }
-	//! Force a new IDR on the next frame encoded (CR-051).
-	void RequestKeyframe();
 	void SetCaptureGamePad(bool enabled) { m_captureGamePad.store(enabled); }
 	bool IsCaptureEnabled() const { return m_captureGamePad.load(); }
 
@@ -106,12 +92,10 @@ class TwinpadClient
 	void PublishKeyboardRequest(bool on, const uint16_t* text, uint16_t count, uint16_t maxLength);
 
 	// --- HLE consumers (game threads poll; nothing blocks) -----------------------
-	TwinpadInputState GetInputState() const;
 	TwinpadInputState GetInputState(uint8_t player) const;
 	bool HasFreshMotionInput() const;
 	TwinpadFusedMotionState GetFusedMotionState() const;
 	void SetFusedMotionState(const TwinpadFusedMotionState& state);
-	std::vector<TwinpadMotionSample> DrainPendingMotionSamples();
 	std::vector<TwinpadMotionSample> DrainPendingMotionSamples(uint8_t player);
 	static void SetGyroMonitorEnabled(bool enabled) { Instance().m_gyroMonitorEnabled.store(enabled); }
 	bool IsGyroMonitorEnabled() const { return m_gyroMonitorEnabled.load(); }
@@ -128,12 +112,6 @@ class TwinpadClient
 
 	// --- Connection state (menu / render threads) -------------------------------
 	bool IsConnected() const { return m_connected.load(); }
-	bool IsConnectionRequested() const { return m_connectionRequested.load(); }
-	uint64_t GetLastFrameSentMs() const { return m_lastFrameSentMs.load(); }
-
-	// --- Shared codec helpers ----------------------------------------------------
-	static std::vector<uint8_t> ScaleRgb(const std::vector<uint8_t>& rgb, uint16_t width,
-		uint16_t height, uint16_t targetWidth, uint16_t targetHeight);
 
 	// --- Video metrics (CR-053; callers of the pipeline) -------------------------
 	void RecordVideoMetric(TwinpadVideoMetricStage stage, uint64_t elapsedNanoseconds);
@@ -172,9 +150,6 @@ class TwinpadClient
 	std::atomic<bool> m_connected{false};
 	std::atomic<bool> m_gyroMonitorEnabled{false};
 	std::atomic<bool> m_hardwareAccelerationEnabled{true};
-	std::atomic<uint32_t> m_captureBitrate{4000};
-	std::atomic<uint64_t> m_captureResolution{0};
-	std::atomic<uint64_t> m_lastFrameSentMs{0};
 
 	// Cliente del SDK (C ABI). Nulo mientras no hay título activo.
 	mutable std::mutex m_sdkMutex;
@@ -213,29 +188,13 @@ class TwinpadClient
 	std::string m_hudEventsJson;
 };
 
-// CR-105: la cadencia que abre el encoder (bits_per_frame en h264_vaapi) se
-// estima con mediana para que un tirón aislado no la fije.
-namespace twinpad_cadence
-{
-	constexpr size_t kMinSamples = 5;
-	constexpr uint32_t kDriftFrames = 90;
-	constexpr uint64_t kRecreateCooldownUs = 10000000;
-
-	uint16_t EstimateFps(const std::deque<uint64_t>& stampsUs, uint16_t fallbackFps);
-	bool CadenceOff(uint32_t encoderFps, uint16_t cadenceFps);
-	bool DriftNeedsRecreate(uint32_t encoderFps, uint16_t cadenceFps, uint32_t driftFrames,
-		uint64_t sinceRecreateUs);
-}
-
 // Free-function tests (white-box friends).
-void TwinpadClient_cadence_test();
 void TwinpadGyroMonitor_test();
 void TwinpadMotionMapper_test();
 void TwinpadMotionQueue_test();
 void TwinpadClient_mic_test();
 void TwinpadClient_keyboard_test();
 void TwinpadClient_camera_request_test();
-void TwinpadClient_drc_scale_test();
 void TwinpadClient_announce_test();
 void TwinpadClient_hud_line_test();
 void TwinpadCameraDecoder_camera_frame_test();

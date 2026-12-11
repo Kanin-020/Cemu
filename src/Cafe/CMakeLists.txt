@@ -12,7 +12,7 @@ add_library(CemuCafe
   Twinpad/Core/TwinpadVideoMetrics.cpp
   Twinpad/Video/TwinpadCameraDecoder.cpp
   Twinpad/Video/TwinpadCameraDecoder.h
-  Twinpad/Tests/Base64UrlTest.cpp
+  Twinpad/Tests/TwinpadClientTest.cpp
   Twinpad/Tests/GyroMonitorTest.cpp
   Twinpad/Tests/TwinpadMotionTest.cpp
   Twinpad/Tests/TwinpadAmiiboChannelTest.cpp

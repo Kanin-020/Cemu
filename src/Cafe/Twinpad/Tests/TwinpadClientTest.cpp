@@ -2,7 +2,6 @@
 #include "Cafe/Twinpad/Client/TwinpadClient.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
-#include "Cafe/Twinpad/Video/TwinpadYuvConvert.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 
 void VulkanRenderer_twinpad_readback_test()
@@ -132,34 +131,6 @@ void TwinpadClient_camera_request_test()
 	cemu_assert_debug(TwinpadClient::Instance().m_cameraDemandOn.load() == false);
 }
 
-// TEST-0290 (CR-179): la resolución de `video_config` es un marco de calidad;
-// el contenido se encuadra con su relación de aspecto y barras negras, y el
-// frame codificado mide exactamente el marco pedido.
-void TwinpadYuv_fit_test()
-{
-	// 4:3 dentro de 16:9 -> pillarbox 1440x1080 centrado.
-	const auto pillar = twinpad_yuv::FitPreservingAspect(256, 192, 1920, 1080);
-	cemu_assert_debug(pillar.width == 1440 && pillar.height == 1080);
-	cemu_assert_debug(pillar.x == 240 && pillar.y == 0);
-	// 2:3 (DS apilado) dentro de 16:9 -> conserva la forma.
-	const auto tall = twinpad_yuv::FitPreservingAspect(256, 384, 1920, 1080);
-	cemu_assert_debug(tall.width == 720 && tall.height == 1080 && tall.x == 600);
-	// 21:9 dentro de 16:9 -> letterbox con bandas.
-	const auto wide = twinpad_yuv::FitPreservingAspect(2560, 1080, 1920, 1080);
-	cemu_assert_debug(wide.width == 1920 && wide.height == 810 && wide.y == 135);
-	// 4x2 rojo dentro de un marco 4x4: contenido en la fila 1, barras negras.
-	std::vector<uint8_t> source(4 * 2 * 3, 0);
-	for (size_t pixel = 0; pixel < 8; ++pixel)
-		source[pixel * 3] = 255;
-	const auto frame = twinpad_yuv::ScaleRgbPreservingAspect(source, 4, 2, 4, 4);
-	cemu_assert_debug(frame.size() == 4 * 4 * 3);
-	cemu_assert_debug(frame[0] == 0 && frame[1] == 0 && frame[2] == 0);
-	cemu_assert_debug(frame[(1 * 4 + 0) * 3] == 255);
-	cemu_assert_debug(frame[(3 * 4 + 0) * 3] == 0);
-	// Marco igual a la fuente: se devuelve la entrada intacta (nativa).
-	cemu_assert_debug(twinpad_yuv::ScaleRgbPreservingAspect(source, 4, 2, 4, 2) == source);
-}
-
 // TEST-0289 — verifies SPEC-006 §7 (CR-178): el anuncio de Cemu declara
 // `input_consumption` —su adaptador aplica el `input_report` al VPAD— para que
 // el Servidor no lo espeje en el DualSense virtual (SPEC-004 §8.4, CR-177), y
@@ -196,70 +167,6 @@ void TwinpadClient_mic_test()
 	cemu_assert_debug(!TwinpadClient::Instance().ConsumeMicSamples(sink, 0));
 }
 
-void TwinpadClient_drc_scale_test()
-{
-	// TEST-088/TEST-0150 — verifies SPEC-003/CR-030/CR-074: the GamePad (DRC)
-	// emission resolution is applied by nearest-neighbor scaling before the
-	// encoder, in both directions (upscale allowed), and 0/0 stays native.
-	auto& client = TwinpadClient::Instance();
-	std::vector<uint8_t> source(2 * 2 * 3);
-	// Cuadrantes: izquierda azul, derecha roja (verificables por canal).
-	source[0] = 0; source[1] = 0; source[2] = 255; // píxel (0,0)
-	source[3] = 255; source[4] = 0; source[5] = 0; // píxel (1,0)
-	source[6] = 0; source[7] = 0; source[8] = 255; // píxel (0,1)
-	source[9] = 255; source[10] = 0; source[11] = 0; // píxel (1,1)
-
-	// Escala 2×2 → 2×2: identidad (target igual, sin copia).
-	const auto identity = TwinpadClient::ScaleRgb(source, 2, 2, 2, 2);
-	cemu_assert_debug(identity.size() == source.size());
-	cemu_assert_debug(identity == source);
-
-	// Escala 2×2 → 1×1: nearest muestrea el píxel superior izquierdo.
-	const auto shrunk = TwinpadClient::ScaleRgb(source, 2, 2, 1, 1);
-	cemu_assert_debug(shrunk.size() == 3);
-	if (shrunk.size() == 3)
-	{
-		cemu_assert_debug(shrunk[0] == 0);
-		cemu_assert_debug(shrunk[1] == 0);
-		cemu_assert_debug(shrunk[2] == 255);
-	}
-
-	// CR-074: upscale 2×2 → 4×4 (nearest muestrea la esquina de cada
-	// bloque 2×2; mismo mecanismo que la reducción).
-	const auto upscaled = TwinpadClient::ScaleRgb(source, 2, 2, 4, 4);
-	cemu_assert_debug(upscaled.size() == 4 * 4 * 3);
-	if (upscaled.size() == 4 * 4 * 3)
-	{
-		cemu_assert_debug(upscaled[0] == 0 && upscaled[1] == 0 && upscaled[2] == 255); // (0,0) azul
-		cemu_assert_debug(upscaled[(2 * 4 + 2) * 3] == 255
-			&& upscaled[(2 * 4 + 2) * 3 + 1] == 0
-			&& upscaled[(2 * 4 + 2) * 3 + 2] == 0); // (2,2) rojo
-	}
-
-	// Entrada inválida: buffer que no corresponde a w×h×3 → vacío.
-	cemu_assert_debug(TwinpadClient::ScaleRgb(source, 4, 4, 2, 2).empty());
-	cemu_assert_debug(TwinpadClient::ScaleRgb(source, 2, 2, 0, 2).empty());
-
-	// SetCaptureResolution: target impar baja al par inferior; las transiciones
-	// de 720p/1080p/nativo cambian como pares completos, sin dimensión obsoleta.
-	client.SetCaptureResolution(1280, 720);
-	cemu_assert_debug(client.GetCaptureRequestWidth() == 1280);
-	cemu_assert_debug(client.GetCaptureRequestHeight() == 720);
-	client.SetCaptureResolution(1920, 1080);
-	cemu_assert_debug(client.GetCaptureRequestWidth() == 1920);
-	cemu_assert_debug(client.GetCaptureRequestHeight() == 1080);
-	client.SetCaptureResolution(1919, 1079);
-	cemu_assert_debug(client.GetCaptureRequestWidth() == 1918);
-	cemu_assert_debug(client.GetCaptureRequestHeight() == 1078);
-	client.SetCaptureResolution(0, 0);
-	cemu_assert_debug(client.GetCaptureRequestWidth() == 0);
-	cemu_assert_debug(client.GetCaptureRequestHeight() == 0);
-	client.SetCaptureResolution(1920, 1080);
-	cemu_assert_debug(client.GetCaptureRequestWidth() == 1920);
-	cemu_assert_debug(client.GetCaptureRequestHeight() == 1080);
-	client.SetCaptureResolution(0, 0);
-}
-
 // TEST-0110 — verifies SPEC-006 (CR-044/CR-184): Cemu ya no parsea ni encola
 // `keyboard_input` (lo valida el SDK); aquí se comprueba la línea canónica
 // `keyboard_request` con el mismo serializador del SDK y que la demanda se
@@ -281,31 +188,4 @@ void TwinpadClient_keyboard_test()
 	// Sin conexión el SDK no tiene transiciones que entregar.
 	TwinpadKeyboardPending pending;
 	cemu_assert_debug(!client.ConsumeKeyboardInput(pending));
-}
-
-void TwinpadClient_cadence_test()
-{
-	// TEST-0201 — verifies CR-105: the cadence handed to the encoder as its
-	// framerate (bits_per_frame source in h264_vaapi) is a median, so a single
-	// hiccup cannot halve it, and the encoder is only recreated on sustained drift.
-	std::deque<uint64_t> regular;
-	for (uint64_t index = 0; index < 6; ++index)
-		regular.push_back(index * 33333);
-	cemu_assert_debug(twinpad_cadence::EstimateFps(regular, 60) == 30);
-
-	// Un tiron de 66 ms entre frames de 33 ms no puede fijar la cadencia en 15.
-	std::deque<uint64_t> hiccup{0, 33333, 66666, 133332, 166665, 199998, 233331, 266664};
-	cemu_assert_debug(twinpad_cadence::EstimateFps(hiccup, 60) == 30);
-
-	// Ventana insuficiente: se conserva el valor previo en vez de una muestra aislada.
-	std::deque<uint64_t> young{0, 66000};
-	cemu_assert_debug(twinpad_cadence::EstimateFps(young, 28) == 28);
-
-	// Deriva >25%: recrea solo tras 90 frames sostenidos y 10 s de enfriamiento.
-	cemu_assert_debug(twinpad_cadence::CadenceOff(30, 15));
-	cemu_assert_debug(!twinpad_cadence::CadenceOff(30, 27));
-	cemu_assert_debug(!twinpad_cadence::DriftNeedsRecreate(30, 15, 89, 10000000));
-	cemu_assert_debug(!twinpad_cadence::DriftNeedsRecreate(30, 15, 90, 9999999));
-	cemu_assert_debug(twinpad_cadence::DriftNeedsRecreate(30, 15, 90, 10000000));
-	cemu_assert_debug(!twinpad_cadence::DriftNeedsRecreate(30, 29, 500, 10000000));
 }

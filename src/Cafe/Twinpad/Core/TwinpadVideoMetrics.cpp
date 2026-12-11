@@ -39,19 +39,6 @@ std::string BuildStatsLine(uint64_t windowMs, bool hardwareActive, uint16_t inpu
 	return std::string(buffer.c_str());
 }
 
-void TwinpadVideoMetrics::RestartWindow()
-{
-	for (size_t index = 0; index < m_stageCounts.size(); ++index)
-	{
-		m_stageCounts[index].store(0, std::memory_order_relaxed);
-		m_stageNanoseconds[index].store(0, std::memory_order_relaxed);
-		m_stageMaxNanoseconds[index].store(0, std::memory_order_relaxed);
-	}
-	for (auto& count : m_eventCounts)
-		count.store(0, std::memory_order_relaxed);
-	m_lastLogMs.store(NowMs(), std::memory_order_relaxed);
-}
-
 void TwinpadVideoMetrics::RecordStage(TwinpadVideoMetricStage stage, uint64_t elapsedNanoseconds)
 {
 	const size_t index = static_cast<size_t>(stage);

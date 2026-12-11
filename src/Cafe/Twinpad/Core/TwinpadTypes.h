@@ -3,7 +3,6 @@
 #include <array>
 #include <cstdint>
 #include <cmath>
-#include <string>
 #include <vector>
 
 // Tipos compartidos del módulo Twinpad: métricas, frame/encoder, input,
@@ -37,30 +36,6 @@ enum class TwinpadVideoMetricEvent : uint8_t
 	FRAME_ENCODED,
 	FRAME_SENT,
 	COUNT,
-};
-
-struct TwinpadEncodedFrame
-{
-	std::vector<uint8_t> annexB;
-	uint64_t timestampUs{};
-	bool idr{};
-};
-
-// CR-054: access unit ya codificada más los metadatos de envío. La línea
-// NDJSON de `game_frame` (fallback del canal binario) se construye solo si
-// el canal media no existe; en el camino normal el anexo viaja crudo.
-struct TwinpadQueuedAu
-{
-	// CR-054: anexo crudo del AU. Vacío cuando el elemento es una línea
-	// NDJSON pura (p. ej. `video_stage_stats` de CR-053, que solo viaja por
-	// el canal primario y nunca por el binario).
-	std::vector<uint8_t> annexB;
-	std::string ndjsonLine;
-	uint64_t gfn{};
-	uint64_t timestampUs{};
-	uint16_t width{};
-	uint16_t height{};
-	bool idr{};
 };
 
 struct TwinpadInputState
@@ -129,20 +104,6 @@ enum class TwinpadPixelFormat : uint8_t
 	Bgra8,
 	Bgra8Srgb,
 };
-
-inline const char* TwinpadFormatName(TwinpadPixelFormat format)
-{
-	switch (format)
-	{
-	case TwinpadPixelFormat::Rgb8: return "Rgb8";
-	case TwinpadPixelFormat::Rgb8Srgb: return "Rgb8Srgb";
-	case TwinpadPixelFormat::Rgba8: return "Rgba8";
-	case TwinpadPixelFormat::Rgba8Srgb: return "Rgba8Srgb";
-	case TwinpadPixelFormat::Bgra8: return "Bgra8";
-	case TwinpadPixelFormat::Bgra8Srgb: return "Bgra8Srgb";
-	default: return "?";
-	}
-}
 
 // Android already sends AndroidDSU reference axes; Cemu only converts units.
 namespace TwinpadMotionMapper

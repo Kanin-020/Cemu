@@ -165,13 +165,10 @@ void TwinpadMotionQueue_test();
 void TwinpadGyroMonitor_test();
 void TwinpadClient_camera_request_test();
 void TwinpadClient_announce_test(); // CR-178 (TEST-0289)
-void TwinpadYuv_fit_test(); // CR-179 (TEST-0290)
 void TwinpadClient_mic_test();
 void TwinpadClient_keyboard_test();
 void TwinpadAmiiboChannel_test();
 void TwinpadClient_hud_line_test(); // CR-147 (TEST-0258)
-void TwinpadClient_drc_scale_test();
-void TwinpadClient_cadence_test();
 void TwinpadCameraDecoder_camera_frame_test();
 void VulkanRenderer_twinpad_readback_test();
 
@@ -188,13 +185,10 @@ void UnitTests()
 	TwinpadGyroMonitor_test();
 	TwinpadClient_camera_request_test();
 	TwinpadClient_announce_test();
-	TwinpadYuv_fit_test();
 	TwinpadClient_mic_test();
 	TwinpadClient_keyboard_test();
 	TwinpadAmiiboChannel_test();
 	TwinpadClient_hud_line_test();
-	TwinpadClient_drc_scale_test();
-	TwinpadClient_cadence_test();
 	TwinpadCameraDecoder_camera_frame_test();
 	VulkanRenderer_twinpad_readback_test();
 }

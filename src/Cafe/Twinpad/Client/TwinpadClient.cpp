@@ -84,39 +84,6 @@ void TwinpadCaptureDump(const std::vector<uint8_t>& rgb, uint16_t width, uint16_
 
 } // namespace
 
-namespace twinpad_cadence
-{
-uint16_t EstimateFps(const std::deque<uint64_t>& stampsUs, uint16_t fallbackFps)
-{
-	if (stampsUs.size() < kMinSamples)
-		return fallbackFps;
-	std::vector<uint64_t> intervals;
-	intervals.reserve(stampsUs.size() - 1);
-	for (size_t index = 1; index < stampsUs.size(); ++index)
-		intervals.push_back(stampsUs[index] - stampsUs[index - 1]);
-	std::sort(intervals.begin(), intervals.end());
-	const uint64_t medianUs = intervals[intervals.size() / 2];
-	if (medianUs == 0)
-		return fallbackFps;
-	return static_cast<uint16_t>(std::clamp<uint64_t>(1000000 / medianUs, 5, 120));
-}
-
-bool CadenceOff(uint32_t encoderFps, uint16_t cadenceFps)
-{
-	if (encoderFps == 0)
-		return false;
-	return cadenceFps * 4 > encoderFps * 5 || cadenceFps * 5 < encoderFps * 4; // >25%
-}
-
-bool DriftNeedsRecreate(uint32_t encoderFps, uint16_t cadenceFps, uint32_t driftFrames,
-	uint64_t sinceRecreateUs)
-{
-	if (driftFrames < kDriftFrames || sinceRecreateUs < kRecreateCooldownUs)
-		return false;
-	return CadenceOff(encoderFps, cadenceFps);
-}
-} // namespace twinpad_cadence
-
 TwinpadClient& TwinpadClient::Instance()
 {
 	static TwinpadClient client;
@@ -136,12 +103,6 @@ TwinpadClient::~TwinpadClient()
 }
 
 // --- Helpers compartidos ------------------------------------------------------
-
-std::vector<uint8_t> TwinpadClient::ScaleRgb(const std::vector<uint8_t>& rgb, uint16_t width,
-	uint16_t height, uint16_t targetWidth, uint16_t targetHeight)
-{
-	return twinpad_yuv::ScaleRgb(rgb, width, height, targetWidth, targetHeight);
-}
 
 std::string TwinpadClient::AnnounceLine()
 {
@@ -168,7 +129,6 @@ bool TwinpadClient::Start(bool captureGamePad)
 	if (m_running.exchange(true))
 		return true;
 	m_captureGamePad.store(captureGamePad);
-	m_lastFrameSentMs.store(0);
 
 	twinpad_client_config config{};
 	config.game_id = kGameId;
@@ -272,44 +232,6 @@ bool TwinpadClient::IsHardwareEncoderActive()
 	return twinpad_client_hardware_encoder_active(m_sdk) != 0;
 }
 
-void TwinpadClient::ResetVideoEncoder()
-{
-	std::scoped_lock lock(m_sdkMutex);
-	if (m_sdk)
-		twinpad_client_request_keyframe(m_sdk);
-}
-
-void TwinpadClient::RequestKeyframe()
-{
-	cemuLog_log(LogType::Force, "[TwinpadVideo] idr_request recibido");
-	std::scoped_lock lock(m_sdkMutex);
-	if (m_sdk)
-		twinpad_client_request_keyframe(m_sdk);
-}
-
-void TwinpadClient::SetCaptureBitrate(uint32_t bitrateKbps)
-{
-	bitrateKbps = std::clamp(bitrateKbps, 1000u, 30000u);
-	if (m_captureBitrate.exchange(bitrateKbps) == bitrateKbps)
-		return;
-	RequestKeyframe();
-}
-
-void TwinpadClient::SetCaptureResolution(uint32_t width, uint32_t height)
-{
-	// El encoding I420 exige dimensiones pares; 0/0 desactiva la escala.
-	width = (width >> 1) << 1;
-	height = (height >> 1) << 1;
-	uint64_t resolution = 0;
-	if (width != 0 && height != 0)
-	{
-		width = std::clamp(width, 16u, 3840u);
-		height = std::clamp(height, 16u, 2160u);
-		resolution = (static_cast<uint64_t>(height) << 32) | width;
-	}
-	m_captureResolution.exchange(resolution);
-}
-
 void TwinpadClient::SetHardwareAccelerationEnabled(bool enabled)
 {
 	m_hardwareAccelerationEnabled.store(enabled);
@@ -363,23 +285,8 @@ void TwinpadClient::PublishGamePadFrame(std::vector<uint8_t>&& pixels, uint16_t 
 		}
 	}
 
-	// CR-030/CR-074/CR-179: la resolución de emisión del GamePad es el marco;
-	// el contenido se encuadra con su relación de aspecto.
-	const uint64_t targetResolution = m_captureResolution.load(std::memory_order_relaxed);
-	const uint32_t targetWidth = static_cast<uint32_t>(targetResolution);
-	const uint32_t targetHeight = static_cast<uint32_t>(targetResolution >> 32);
-	if (targetWidth > 0 && targetHeight > 0
-		&& (targetWidth != static_cast<uint32_t>(width) || targetHeight != static_cast<uint32_t>(height)))
-	{
-		const auto scaleStarted = std::chrono::steady_clock::now();
-		rgb = twinpad_yuv::ScaleRgbPreservingAspect(rgb, width, height,
-			static_cast<uint16_t>(targetWidth), static_cast<uint16_t>(targetHeight));
-		width = static_cast<uint16_t>(targetWidth);
-		height = static_cast<uint16_t>(targetHeight);
-		RecordVideoMetric(TwinpadVideoMetricStage::SCALE,
-			std::chrono::duration_cast<std::chrono::nanoseconds>(
-				std::chrono::steady_clock::now() - scaleStarted).count());
-	}
+	// La resolución de `video_config` la aplica el SDK (CR-182); aquí solo se
+	// normaliza el formato de píxel que publica el DRC.
 	TwinpadCaptureDump(rgb, width, height, format);
 	RecordVideoMetric(TwinpadVideoMetricStage::PIXEL_CONVERT,
 		std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -402,10 +309,8 @@ void TwinpadClient::PublishGamePadFrame(std::vector<uint8_t>&& pixels, uint16_t 
 		m_lastFramePublished = std::chrono::steady_clock::now();
 	}
 	std::scoped_lock lock(m_sdkMutex);
-	if (m_sdk && twinpad_client_publish_frame(m_sdk, rgba.data(), width, height) != 0)
-		m_lastFrameSentMs.store(static_cast<uint64_t>(
-			std::chrono::duration_cast<std::chrono::milliseconds>(
-				std::chrono::steady_clock::now().time_since_epoch()).count()));
+	if (m_sdk)
+		twinpad_client_publish_frame(m_sdk, rgba.data(), width, height);
 }
 
 void TwinpadClient::PublishAudioBlock(const int16_t* samples, size_t samplesPerChannel,
@@ -575,11 +480,6 @@ bool TwinpadClient::ConsumeMicSamples(int16_t* dst, size_t count)
 
 // --- Estado de input (VPAD/gyro monitor) -------------------------------------
 
-TwinpadInputState TwinpadClient::GetInputState() const
-{
-	return GetInputState(1);
-}
-
 TwinpadInputState TwinpadClient::GetInputState(uint8_t player) const
 {
 	std::scoped_lock lock(m_inputMutex);
@@ -611,16 +511,6 @@ void TwinpadClient::SetFusedMotionState(const TwinpadFusedMotionState& state)
 {
 	std::scoped_lock lock(m_inputMutex);
 	m_fusedMotionState = state;
-}
-
-std::vector<TwinpadMotionSample> TwinpadClient::DrainPendingMotionSamples()
-{
-	std::vector<TwinpadMotionSample> pending;
-	{
-		std::scoped_lock lock(m_inputMutex);
-		pending.swap(m_pendingMotionSamples);
-	}
-	return pending;
 }
 
 std::vector<TwinpadMotionSample> TwinpadClient::DrainPendingMotionSamples(uint8_t player)
@@ -774,10 +664,8 @@ void TwinpadClient::PublishPendingRepeat()
 		m_lastFramePublished = std::chrono::steady_clock::now();
 	}
 	std::scoped_lock lock(m_sdkMutex);
-	if (m_sdk && twinpad_client_publish_frame(m_sdk, frame.data(), width, height) != 0)
-		m_lastFrameSentMs.store(static_cast<uint64_t>(
-			std::chrono::duration_cast<std::chrono::milliseconds>(
-				std::chrono::steady_clock::now().time_since_epoch()).count()));
+	if (m_sdk)
+		twinpad_client_publish_frame(m_sdk, frame.data(), width, height);
 }
 
 void TwinpadClient::PollLoop()

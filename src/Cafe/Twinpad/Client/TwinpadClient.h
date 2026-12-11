@@ -15,14 +15,10 @@
 #include <thread>
 #include <vector>
 
-// Internal modules of the Twinpad adaptador (mic/keyboard channels y métricas).
+// Internal modules of the Twinpad adaptador (canal de teclado y métricas).
 // They are implementation detail: the facade holds them behind unique_ptr and
 // external consumers (gui, HLE, input adapters) must NOT include their
 // headers — they only need TwinpadClient.h + TwinpadTypes.h.
-namespace twinpad_mic_channel
-{
-class TwinpadMicChannel;
-}
 namespace twinpad_keyboard_channel
 {
 class TwinpadKeyboardChannel;
@@ -125,7 +121,8 @@ class TwinpadClient
 	bool FeedAmiiboTag(std::string_view line);
 	void RefreshAmiiboPresence();
 	void ResetAmiibo();
-	bool FeedMicChunk(std::string_view line);
+	// CR-183: PCM del SDK. Devuelve false mientras la cola no tenga el colchón
+	// de jitter (30 ms), para que el HLE `mic` caiga a su fuente local.
 	bool ConsumeMicSamples(int16_t* dst, size_t count);
 
 	// --- Connection state (menu / render threads) -------------------------------
@@ -200,7 +197,6 @@ class TwinpadClient
 	std::atomic<bool> m_cameraDemandOn{false};
 	std::atomic<bool> m_micDemandOn{false};
 	std::atomic<bool> m_keyboardDemandOn{false};
-	std::atomic<uint64_t> m_micDemandToggleCount{0};
 
 	// Repetición del último frame (CR-036) ---------------------------------------
 	std::mutex m_frameMutex;
@@ -211,7 +207,6 @@ class TwinpadClient
 	bool m_hasLastFrame = false;
 
 	// Forwarded modules ----------------------------------------------------------
-	std::unique_ptr<twinpad_mic_channel::TwinpadMicChannel> m_micChannel;
 	std::unique_ptr<twinpad_keyboard_channel::TwinpadKeyboardChannel> m_keyboardChannel;
 	std::unique_ptr<twinpad_video_metrics::TwinpadVideoMetrics> m_videoMetrics;
 	uint64_t m_lastHudSentMs = 0;

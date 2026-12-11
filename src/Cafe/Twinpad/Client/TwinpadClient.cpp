@@ -2,7 +2,6 @@
 #include "Cafe/CafeSystem.h"
 
 #include "Cafe/Twinpad/Channels/TwinpadKeyboardChannel.h"
-#include "Cafe/Twinpad/Channels/TwinpadMicChannel.h"
 #include "Cafe/Twinpad/Core/TwinpadBase64.h"
 #include "Cafe/Twinpad/Core/TwinpadVideoMetrics.h"
 #include "Cafe/Twinpad/Video/TwinpadCameraDecoder.h"
@@ -32,6 +31,12 @@ namespace
 constexpr const char* kGameId = "cemu";
 constexpr const char* kGameName = "Cemu (experimental)";
 constexpr const char* kCapabilities = "\"second_screen\",\"audio\",\"input_consumption\"";
+
+// CR-036/CR-183: el SDK entrega el PCM crudo a 32 kHz; Cemu conserva su
+// colchón de 30 ms (960 muestras) para que un AX de 3 ms no caiga al
+// micrófono del PC en cada frontera de bloque del teléfono.
+constexpr unsigned kMicSampleRate = 32000;
+constexpr unsigned long kMicCushionSamples = 960;
 
 std::string LineType(const std::string& line)
 {
@@ -122,11 +127,8 @@ TwinpadClient& TwinpadClient::Instance()
 
 TwinpadClient::TwinpadClient()
 {
-	m_micChannel = std::make_unique<twinpad_mic_channel::TwinpadMicChannel>();
 	m_keyboardChannel = std::make_unique<twinpad_keyboard_channel::TwinpadKeyboardChannel>();
 	m_videoMetrics = std::make_unique<twinpad_video_metrics::TwinpadVideoMetrics>();
-	m_micChannel->SetDemandPredicate([this] { return m_micDemandOn.load(std::memory_order_relaxed); });
-	m_micChannel->SetToggleCounter(&m_micDemandToggleCount);
 	// CR-1a: único punto de contacto con CafeSystem del módulo; inyectado.
 	SetTitleRunningPredicate([] { return CafeSystem::IsTitleRunning(); });
 }
@@ -455,8 +457,9 @@ std::string TwinpadClient::MicRequestLine(bool on)
 
 void TwinpadClient::PublishMicRequest(bool on)
 {
-	if (m_micDemandOn.exchange(on) != on)
-		m_micDemandToggleCount.fetch_add(1, std::memory_order_relaxed);
+	m_micDemandOn.store(on);
+	// CR-183: el SDK publica el `mic_request` y alimenta la cola del teléfono;
+	// Cemu solo declara la demanda y consume.
 	std::scoped_lock lock(m_sdkMutex);
 	if (m_sdk)
 		twinpad_client_set_mic_demand(m_sdk, on ? 1 : 0);
@@ -493,14 +496,17 @@ bool TwinpadClient::FeedKeyboardInput(std::string_view line)
 	return m_keyboardChannel->FeedKeyboardInput(line);
 }
 
-bool TwinpadClient::FeedMicChunk(std::string_view line)
-{
-	return m_micChannel->FeedMicChunk(line);
-}
-
 bool TwinpadClient::ConsumeMicSamples(int16_t* dst, size_t count)
 {
-	return m_micChannel->ConsumeMicSamples(dst, count);
+	if (!dst || count == 0)
+		return false;
+	std::scoped_lock lock(m_sdkMutex);
+	if (!m_sdk || twinpad_client_mic_pending(m_sdk) < kMicCushionSamples)
+		return false;
+	// Sin colchón suficiente el SDK rellena silencio; por eso se comprueba
+	// antes el pendiente y el HLE mantiene su fuente local cuando no hay audio.
+	return twinpad_client_read_mic(m_sdk, dst, static_cast<unsigned>(count), kMicSampleRate)
+		== count;
 }
 
 // --- Estado de input (VPAD/gyro monitor) -------------------------------------
@@ -669,9 +675,8 @@ void TwinpadClient::DispatchLine(const std::string& line)
 	// CR-034: camera_frame H.264 320x240 del teléfono; se decodifica aquí.
 	if (type == "camera_frame")
 		TwinpadCameraDecoder::Instance().DecodeLine(line);
-	// CR-035: PCM s16le mono 32 kHz del teléfono; cola drop-old del canal mic.
-	else if (type == "mic_chunk")
-		m_micChannel->FeedMicChunk(line);
+	// CR-035/CR-183: el `mic_chunk` lo consume el SDK (cola 32 kHz); el host
+	// solo lee con `read_mic`, así que aquí no se parsea.
 	// CR-044: texto/acción del IME del teléfono; validación estricta.
 	else if (type == "keyboard_input")
 		m_keyboardChannel->FeedKeyboardInput(line);
@@ -778,10 +783,6 @@ void TwinpadClient::PollLoop()
 			cemuLog_log(LogType::Force, "{}", result.summary);
 			m_hudStagesJson = result.stagesJson;
 			m_hudEventsJson = result.eventsJson;
-			const std::string micSummary =
-				m_micChannel->BuildPerfSummary(twinpad_video_metrics::kReportIntervalMs);
-			if (!micSummary.empty())
-				cemuLog_log(LogType::Force, "{}", micSummary);
 		}
 		const uint64_t nowMs = twinpad_video_metrics::NowMs();
 		if (windowClosed || twinpad_video_metrics::HudRefreshDue(nowMs, m_lastHudSentMs))

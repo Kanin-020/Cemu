@@ -219,10 +219,10 @@ void TwinpadClient_announce_test()
 	cemu_assert_debug(announce.find('\n') == std::string::npos);
 }
 
-// TEST-0103 — verifies SPEC-006 (CR-035): the microphone demand has exactly two
-// canonical wire lines, wire `mic_chunk` is strictly validated (sample/byte
-// coherence), it enqueues FIFO as host-order s16 and a warm queue feeds
-// ConsumeMicSamples only under fresh demand.
+// TEST-0103 — verifies SPEC-006 (CR-035/CR-183): la demanda de micrófono usa
+// las dos líneas canónicas del wire y el PCM lo entrega el SDK. Cemu solo
+// declara la demanda y consume con su colchón; el parseo estricto de
+// `mic_chunk` y la cola FIFO se verifican en el test del SDK.
 void TwinpadClient_mic_test()
 {
 	cemu_assert_debug(TwinpadClient::MicRequestLine(true)
@@ -236,34 +236,12 @@ void TwinpadClient_mic_test()
 	TwinpadClient::Instance().PublishMicRequest(false);
 	cemu_assert_debug(TwinpadClient::Instance().m_micDemandOn.load() == false);
 
-	auto& client = TwinpadClient::Instance();
-	// Chunk canónico: 32 muestras (1 ms @ 32 kHz); muestras 0x0001 y 0xFFFF en s16le.
-	std::vector<uint8_t> pcm(64, 0);
-	pcm[0] = 0x01; pcm[1] = 0x00; pcm[2] = 0xFF; pcm[3] = 0xFF;
-	const std::string encoded = TwinpadClient::Base64Url(pcm.data(), pcm.size());
-	const std::string chunkLine
-		= "{\"type\":\"mic_chunk\",\"samples\":32,\"data\":\"" + encoded + "\"}";
-	cemu_assert_debug(client.FeedMicChunk(chunkLine));
-
-	// Coherencia: bytes que no corresponden a `samples` o muestras fuera
-	// de rango se ignoran (E4 del CR-035).
-	const std::string badCount = "{\"type\":\"mic_chunk\",\"samples\":33,\"data\":\"" + encoded + "\"}";
-	cemu_assert_debug(!client.FeedMicChunk(badCount));
-	const std::string badType = "{\"type\":\"mic_chunk\",\"samples\":32,\"data\":\"!!\"}";
-	cemu_assert_debug(!client.FeedMicChunk(badType));
-	const std::string badMin = "{\"type\":\"mic_chunk\",\"samples\":31,\"data\":\"AAAA\"}";
-	cemu_assert_debug(!client.FeedMicChunk(badMin));
-
-	// Demanda vigente + cola fresca → s16 host-order FIFO y consumo completo.
-	client.PublishMicRequest(true);
-	int16_t sink[32] = {};
-	cemu_assert_debug(client.ConsumeMicSamples(sink, 32));
-	cemu_assert_debug(sink[0] == 1 && sink[1] == -1 && sink[2] == 0);
-	// La cola ya está vacía: sin datos suficientes no se consumen parciales.
-	cemu_assert_debug(!client.ConsumeMicSamples(sink, 32));
-	client.PublishMicRequest(false);
+	// Sin SDK conectado no hay PCM que consumir: el HLE conserva su fuente local.
+	int16_t sink[96] = {};
+	cemu_assert_debug(!TwinpadClient::Instance().ConsumeMicSamples(sink, 96));
+	cemu_assert_debug(!TwinpadClient::Instance().ConsumeMicSamples(nullptr, 96));
+	cemu_assert_debug(!TwinpadClient::Instance().ConsumeMicSamples(sink, 0));
 }
-
 
 void TwinpadClient_drc_scale_test()
 {

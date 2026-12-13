@@ -664,10 +664,16 @@ private:
 	static size_t FindOldestCompletedTwinpadReadbackSlot(
 		const std::array<TwinpadReadbackSlot, TWINPAD_READBACK_SLOT_COUNT>& slots,
 		uint64 finishedCommandBufferCount);
+	// CR-189: la publicación de un slot terminado ya no espera al siguiente
+	// callback de captura; también se dispara cuando termina el command buffer.
+	void PublishTwinpadReadbackSlot(TwinpadReadbackSlot& slot);
+	void PublishCompletedTwinpadReadback();
 	std::array<TwinpadReadbackSlot, TWINPAD_READBACK_SLOT_COUNT> m_twinpadReadbackSlots{};
 	size_t m_twinpadReadbackSlotCount{};
 	size_t m_twinpadReadbackWriteIndex{};
-	uint64 m_twinpadReadbackSequence{};
+uint64 m_twinpadReadbackSequence{};
+	// Última secuencia publicada al SDK: garantiza envío único y en orden (`fn` creciente).
+	uint64 m_twinpadPublishedSequence{};
 
 	// CR-040: imagen de normalización del DRC. Los formatos fuera del conjunto
 	// directo (R8G8B8/R8G8B8A8/B8G8R8A8) se blitean aquí a R8G8B8A8 (unorm/srgb)

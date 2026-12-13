@@ -1169,6 +1169,63 @@ static void InvalidateTwinpadReadbackMemory(VkDeviceMemory memory)
 	vkInvalidateMappedMemoryRanges(VulkanRenderer::GetInstance()->GetLogicalDevice(), 1, &invalidateRange);
 }
 
+// CR-189: único camino de publicación de un slot terminado. Publica cada slot
+// una sola vez y en orden de secuencia: el `fn` del wire debe ser estrictamente
+// creciente, así que un slot ya publicado (o más viejo) no se reenvía.
+void VulkanRenderer::PublishTwinpadReadbackSlot(TwinpadReadbackSlot& slot)
+{
+	if (slot.sequence <= m_twinpadPublishedSequence)
+		return;
+	auto& twinpad = TwinpadClient::Instance();
+	InvalidateTwinpadReadbackMemory(slot.memory);
+	twinpad.RecordVideoEvent(TwinpadVideoMetricEvent::READBACK_COMPLETED);
+	twinpad.RecordVideoMetric(TwinpadVideoMetricStage::READBACK_READY,
+		std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - slot.queuedAt).count());
+	const auto readbackCopyStarted = std::chrono::steady_clock::now();
+	const uint32 completedBytesPerPixel = slot.format == VK_FORMAT_R8G8B8_UNORM
+		|| slot.format == VK_FORMAT_R8G8B8_SRGB ? 3 : 4;
+	std::vector<uint8> pixels(slot.data,
+		slot.data + static_cast<size_t>(slot.width) * slot.height * completedBytesPerPixel);
+	TwinpadPixelFormat pixelFormat = TwinpadPixelFormat::Rgb8;
+	switch (slot.format)
+	{
+	case VK_FORMAT_R8G8B8_SRGB: pixelFormat = TwinpadPixelFormat::Rgb8Srgb; break;
+	case VK_FORMAT_R8G8B8A8_UNORM: pixelFormat = TwinpadPixelFormat::Rgba8; break;
+	case VK_FORMAT_R8G8B8A8_SRGB: pixelFormat = TwinpadPixelFormat::Rgba8Srgb; break;
+	// CR-036: BGRA del DRC (p. ej. Wind Waker HD).
+	case VK_FORMAT_B8G8R8A8_UNORM: pixelFormat = TwinpadPixelFormat::Bgra8; break;
+	case VK_FORMAT_B8G8R8A8_SRGB: pixelFormat = TwinpadPixelFormat::Bgra8Srgb; break;
+	case VK_FORMAT_R8G8B8_UNORM: break;
+	default: slot.pending = false; return;
+	}
+	twinpad.PublishGamePadFrame(std::move(pixels),
+		static_cast<uint16_t>(slot.width), static_cast<uint16_t>(slot.height), pixelFormat);
+	twinpad.RecordVideoMetric(TwinpadVideoMetricStage::READBACK_COPY,
+		std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - readbackCopyStarted).count());
+	m_twinpadPublishedSequence = slot.sequence;
+	slot.pending = false;
+}
+
+// CR-189: publica el readback terminado más nuevo sin esperar al siguiente
+// callback de captura. Se llama al terminar un command buffer (hook de fence) y
+// al principio de la captura, siempre en el mismo hilo.
+void VulkanRenderer::PublishCompletedTwinpadReadback()
+{
+	const size_t newestCompletedIndex = FindNewestCompletedTwinpadReadbackSlot(
+		m_twinpadReadbackSlots, m_countCommandBufferFinished);
+	if (newestCompletedIndex == m_twinpadReadbackSlots.size())
+		return;
+	auto& newestCompleted = m_twinpadReadbackSlots[newestCompletedIndex];
+	const uint64 newestCompletedSequence = newestCompleted.sequence;
+	PublishTwinpadReadbackSlot(newestCompleted);
+	for (auto& slot : m_twinpadReadbackSlots)
+	{
+		if (slot.pending && slot.sequence <= newestCompletedSequence
+			&& HasCommandBufferFinished(slot.commandBufferId))
+			slot.pending = false;
+	}
+}
+
 void VulkanRenderer::CaptureTwinpadFrameAsync(LatteTextureView* texView)
 {
 	if (!texView)
@@ -1176,45 +1233,9 @@ void VulkanRenderer::CaptureTwinpadFrameAsync(LatteTextureView* texView)
 
 	auto& twinpad = TwinpadClient::Instance();
 	// Publish only the freshest completed transfer; never wait for the GPU.
-	const size_t newestCompletedIndex = FindNewestCompletedTwinpadReadbackSlot(
-		m_twinpadReadbackSlots, m_countCommandBufferFinished);
-	uint64 newestCompletedSequence = 0;		if (newestCompletedIndex != m_twinpadReadbackSlots.size())
-		{
-			auto& newestCompleted = m_twinpadReadbackSlots[newestCompletedIndex];
-			newestCompletedSequence = newestCompleted.sequence;
-			InvalidateTwinpadReadbackMemory(newestCompleted.memory);
-			twinpad.RecordVideoEvent(TwinpadVideoMetricEvent::READBACK_COMPLETED);
-		twinpad.RecordVideoMetric(TwinpadVideoMetricStage::READBACK_READY,
-			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - newestCompleted.queuedAt).count());
-		const auto readbackCopyStarted = std::chrono::steady_clock::now();
-		const uint32 completedBytesPerPixel = newestCompleted.format == VK_FORMAT_R8G8B8_UNORM
-			|| newestCompleted.format == VK_FORMAT_R8G8B8_SRGB ? 3 : 4;
-		std::vector<uint8> pixels(newestCompleted.data,
-			newestCompleted.data + static_cast<size_t>(newestCompleted.width)
-				* newestCompleted.height * completedBytesPerPixel);
-		TwinpadPixelFormat pixelFormat = TwinpadPixelFormat::Rgb8;
-		switch (newestCompleted.format)
-		{
-		case VK_FORMAT_R8G8B8_SRGB: pixelFormat = TwinpadPixelFormat::Rgb8Srgb; break;
-		case VK_FORMAT_R8G8B8A8_UNORM: pixelFormat = TwinpadPixelFormat::Rgba8; break;
-		case VK_FORMAT_R8G8B8A8_SRGB: pixelFormat = TwinpadPixelFormat::Rgba8Srgb; break;
-		// CR-036: BGRA del DRC (p. ej. Wind Waker HD).
-		case VK_FORMAT_B8G8R8A8_UNORM: pixelFormat = TwinpadPixelFormat::Bgra8; break;
-		case VK_FORMAT_B8G8R8A8_SRGB: pixelFormat = TwinpadPixelFormat::Bgra8Srgb; break;
-		case VK_FORMAT_R8G8B8_UNORM: break;
-		default: newestCompleted.pending = false; return;
-		}
-		twinpad.PublishGamePadFrame(std::move(pixels),
-			static_cast<uint16_t>(newestCompleted.width), static_cast<uint16_t>(newestCompleted.height), pixelFormat);
-		twinpad.RecordVideoMetric(TwinpadVideoMetricStage::READBACK_COPY,
-			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - readbackCopyStarted).count());
-		for (auto& slot : m_twinpadReadbackSlots)
-		{
-			if (slot.pending && slot.sequence <= newestCompletedSequence
-				&& HasCommandBufferFinished(slot.commandBufferId))
-				slot.pending = false;
-		}
-	}
+	// CR-189: normalmente ya se publicó al terminar el command buffer.
+	PublishCompletedTwinpadReadback();
+
 
 	if (m_twinpadReadbackSlotCount == 0)
 	{
@@ -1236,27 +1257,10 @@ void VulkanRenderer::CaptureTwinpadFrameAsync(LatteTextureView* texView)
 			twinpad.RecordVideoEvent(TwinpadVideoMetricEvent::READBACK_SLOT_BUSY);
 			return;
 		}
-		auto& staleCompleted = m_twinpadReadbackSlots[writeIndex];
-		if (staleCompleted.sequence > newestCompletedSequence)
-		{
-			InvalidateTwinpadReadbackMemory(staleCompleted.memory);
-			twinpad.RecordVideoEvent(TwinpadVideoMetricEvent::READBACK_COMPLETED);
-			twinpad.RecordVideoMetric(TwinpadVideoMetricStage::READBACK_READY,
-				std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - staleCompleted.queuedAt).count());
-			const size_t completedBytesPerPixel = staleCompleted.format == VK_FORMAT_R8G8B8_UNORM
-				|| staleCompleted.format == VK_FORMAT_R8G8B8_SRGB ? 3 : 4;
-			std::vector<uint8> pixels(staleCompleted.data,
-				staleCompleted.data + static_cast<size_t>(staleCompleted.width) * staleCompleted.height * completedBytesPerPixel);				const TwinpadPixelFormat pixelFormat = staleCompleted.format == VK_FORMAT_R8G8B8_SRGB
-					? TwinpadPixelFormat::Rgb8Srgb
-					: staleCompleted.format == VK_FORMAT_R8G8B8A8_UNORM ? TwinpadPixelFormat::Rgba8
-					: staleCompleted.format == VK_FORMAT_R8G8B8A8_SRGB ? TwinpadPixelFormat::Rgba8Srgb
-					: staleCompleted.format == VK_FORMAT_B8G8R8A8_UNORM ? TwinpadPixelFormat::Bgra8
-					: staleCompleted.format == VK_FORMAT_B8G8R8A8_SRGB ? TwinpadPixelFormat::Bgra8Srgb
-					: TwinpadPixelFormat::Rgb8;
-			twinpad.PublishGamePadFrame(std::move(pixels),
-				static_cast<uint16_t>(staleCompleted.width), static_cast<uint16_t>(staleCompleted.height), pixelFormat);
-			staleCompleted.pending = false;
-		}
+		// CR-189: el slot se reutiliza antes de publicarse; si es más nuevo que lo
+		// ya publicado se publica ahora por el camino único (mismo formato, misma
+		// métrica y mismo orden).
+		PublishTwinpadReadbackSlot(m_twinpadReadbackSlots[writeIndex]);
 	}
 	m_twinpadReadbackWriteIndex = writeIndex;
 	auto& slot = m_twinpadReadbackSlots[writeIndex];
@@ -2593,6 +2597,9 @@ void VulkanRenderer::ProcessFinishedCommandBuffers()
 	if (finishedCmdBuffers)
 	{
 		LatteTextureReadback_UpdateFinishedTransfers(false);
+		// CR-189: el frame del DRC ya está en CPU; publicarlo aquí quita el
+		// período de frame que se esperaba al siguiente callback de captura.
+		PublishCompletedTwinpadReadback();
 	}
 }
 

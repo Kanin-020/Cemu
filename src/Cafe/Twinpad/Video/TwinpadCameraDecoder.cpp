@@ -25,6 +25,52 @@ int DecodeBase64UrlChar(char c)
 	return -1;
 }
 
+// Escalado nearest-neighbor de un frame YUV420P de CUALQUIER geometría al
+// NV12 320x240 interno. Algunos codificadores del teléfono entregan el tamaño
+// codificado distinto de 320x240; antes esos frames se descartaban y el juego
+// se quedaba con la superficie vacía (verde).
+bool ConvertScaledToNv12(const AVFrame* frame, std::vector<uint8_t>& out)
+{
+	const int width = frame->width;
+	const int height = frame->height;
+	if (width < 2 || height < 2 || !frame->data[0] || !frame->data[1] || !frame->data[2])
+		return false;
+	constexpr int dstWidth = TwinpadCameraDecoder::kWidth;
+	constexpr int dstHeight = TwinpadCameraDecoder::kHeight;
+	const size_t ySize = static_cast<size_t>(dstWidth) * dstHeight;
+	out.assign(ySize + ySize / 2, 0);
+	const uint8_t* y = frame->data[0];
+	const int yStride = frame->linesize[0];
+	for (int row = 0; row < dstHeight; ++row)
+	{
+		const uint8_t* srcRow = y + static_cast<size_t>(row) * height / dstHeight * yStride;
+		uint8_t* dstRow = out.data() + static_cast<size_t>(row) * dstWidth;
+		for (int column = 0; column < dstWidth; ++column)
+			dstRow[column] = srcRow[static_cast<size_t>(column) * width / dstWidth];
+	}
+	const uint8_t* u = frame->data[1];
+	const uint8_t* v = frame->data[2];
+	const int uvStride = frame->linesize[1];
+	uint8_t* dstUV = out.data() + ySize;
+	const int srcUVWidth = width / 2;
+	const int srcUVHeight = height / 2;
+	constexpr int dstUVWidth = dstWidth / 2;
+	constexpr int dstUVHeight = dstHeight / 2;
+	for (int row = 0; row < dstUVHeight; ++row)
+	{
+		const uint8_t* srcRowY = u + static_cast<size_t>(row) * srcUVHeight / dstUVHeight * uvStride;
+		const uint8_t* srcRowV = v + static_cast<size_t>(row) * srcUVHeight / dstUVHeight * uvStride;
+		uint8_t* dstRow = dstUV + static_cast<size_t>(row) * dstWidth;
+		for (int pair = 0; pair < dstUVWidth; ++pair)
+		{
+			const size_t srcColumn = static_cast<size_t>(pair) * srcUVWidth / dstUVWidth;
+			dstRow[pair * 2 + 0] = srcRowY[srcColumn];
+			dstRow[pair * 2 + 1] = srcRowV[srcColumn];
+		}
+	}
+	return true;
+}
+
 // base64url sin relleno (SPEC-006: `data`).
 bool DecodeBase64Url(const char* text, size_t size, std::vector<uint8_t>& out)
 {
@@ -161,33 +207,58 @@ bool TwinpadCameraDecoder::DecodeLine(const std::string& line)
 
 	if (avcodec_send_packet(m_impl->context, m_impl->packet) < 0)
 	{
+		// Tras un paquete rechazado (p. ej. el primero sin SPS/PPS) el decoder
+		// queda en error y descarta todo lo siguiente: se limpia para que el
+		// próximo keyframe vuelva a decodificar.
+		avcodec_flush_buffers(m_impl->context);
 		if (CameraLogSlot())
 			cemuLog_log(LogType::Force, "[TwinpadCamera] camera_frame descartado (motivo: send_rechazado, bytes={})", accessUnit.size());
 		return false;
 	}
 
 	bool decoded = false;
+	int frameWidth = 0;
+	int frameHeight = 0;
+	int frameFormat = 0;
 	while (avcodec_receive_frame(m_impl->context, m_impl->frame) == 0)
 	{
 		AVFrame* f = m_impl->frame;
-		if (f->width != kWidth || f->height != kHeight || f->format != AV_PIX_FMT_YUV420P)
+		const bool planar420 = f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P;
+		if (!planar420)
 		{
+			if (CameraLogSlot())
+				cemuLog_log(LogType::Force, "[TwinpadCamera] frame descartado (motivo: formato={}, {}x{})",
+					static_cast<int>(f->format), f->width, f->height);
 			av_frame_unref(f);
 			continue;
 		}
 		std::vector<uint8_t> nv12;
-		const bool converted = ConvertToNv12(
-			f->data[0], f->linesize[0], f->data[1], f->data[2], f->linesize[1], kWidth, kHeight, nv12);
+		// Tamaño codificado exacto = camino directo; cualquier otra geometría se
+		// escala al NV12 interno en vez de descartarse.
+		const bool converted = (f->width == kWidth && f->height == kHeight)
+			? ConvertToNv12(f->data[0], f->linesize[0], f->data[1], f->data[2], f->linesize[1], kWidth, kHeight, nv12)
+			: ConvertScaledToNv12(f, nv12);
+		if (!converted && CameraLogSlot())
+			cemuLog_log(LogType::Force, "[TwinpadCamera] frame descartado (motivo: conversion, {}x{})", f->width, f->height);
 		if (converted)
 		{
 			std::scoped_lock lock(m_mutex);
 			m_nv12 = std::move(nv12);
 			decoded = true;
+			frameWidth = f->width;
+			frameHeight = f->height;
+			frameFormat = static_cast<int>(f->format);
 		}
 		av_frame_unref(f);
 	}
 	if (decoded)
 	{
+		// Geometría real del teléfono, una vez por sesión de Cemu; un tamaño
+		// distinto de 320x240 se escala y queda registrado aquí.
+		static std::atomic_bool sLoggedGeometry{false};
+		if (!sLoggedGeometry.exchange(true))
+			cemuLog_log(LogType::Force, "[TwinpadCamera] frame decodificado {}x{} formato={} (objetivo {}x{})",
+				frameWidth, frameHeight, frameFormat, kWidth, kHeight);
 		// Diagnóstico CR-034: ritmo de decodificación real (~128 a 30 fps ≈ 4 s).
 		static std::atomic<uint32_t> sDecodedFrames{0};
 		if (sDecodedFrames.fetch_add(1) % 128 == 0 && CameraLogSlot())

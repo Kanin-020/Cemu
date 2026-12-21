@@ -144,7 +144,7 @@ jobs:
         name: cemu-appimage-${{ matrix.arch }}
         path: artifacts
 
-# CI de Windows del adaptador Twinpad (CR-169): build + instalador NSIS.
+# CI de Windows del adaptador Twinpad (CR-220): build + instalador NSIS.
   build-windows:
     runs-on: windows-2022
     steps:
@@ -152,6 +152,17 @@ jobs:
       uses: actions/checkout@v6
       with:
         submodules: "recursive"
+
+    # El SDK compartido vive en el repo twinpad; CI clona un checkout suelto
+    # de Cemu y necesita pasarle -DTWINPAD_CLIENT_SDK_DIR.
+    - name: "Checkout Twinpad client SDK"
+      uses: actions/checkout@v6
+      with:
+        repository: Kanin-020/twinpad
+        ref: ${{ inputs.client_sdk_ref || 'main' }}
+        path: twinpad-sdk
+        sparse-checkout: client-sdk
+        persist-credentials: false
 
     - name: Setup release mode parameters
       run: |
@@ -194,7 +205,7 @@ jobs:
         cd build
         echo "[INFO] BUILD_FLAGS: ${{ env.BUILD_FLAGS }}"
         echo "[INFO] BUILD_MODE: ${{ env.BUILD_MODE }}"
-        cmake .. ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DVCPKG_INSTALL_OPTIONS="--clean-after-build" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /PDBALTPATH:Cemu.pdb"
+        cmake .. ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DVCPKG_INSTALL_OPTIONS="--clean-after-build" -DTWINPAD_CLIENT_SDK_DIR="${{ github.workspace }}/twinpad-sdk/client-sdk" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /PDBALTPATH:Cemu.pdb"
 
     - name: "Build Cemu"
       run: |

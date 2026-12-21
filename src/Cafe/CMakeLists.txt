@@ -671,8 +671,8 @@ target_link_libraries(CemuCafe PRIVATE
   ih264d
   zstd::zstd
   ${glslang_target}
-  PkgConfig::OpenH264
-  PkgConfig::FFMPEG
+  ${TWINPAD_OPENH264_TARGET}
+  ${TWINPAD_FFMPEG_TARGET}
   PUBLIC
   OpenSSL::SSL
 )

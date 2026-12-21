@@ -716,4 +716,8 @@ if(NOT EXISTS "${TWINPAD_CLIENT_SDK_DIR}/CMakeLists.txt")
 endif()
 set(TWINPAD_CLIENT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(${TWINPAD_CLIENT_SDK_DIR} ${CMAKE_BINARY_DIR}/twinpad-client-sdk)
+# Cemu enlaza con el runtime estático (/MT): el SDK debe usar el mismo.
+if(MSVC AND TARGET twinpad-client)
+	set_property(TARGET twinpad-client PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 target_link_libraries(CemuCafe PRIVATE twinpad-client)

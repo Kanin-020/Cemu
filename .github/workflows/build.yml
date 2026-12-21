@@ -9,6 +9,11 @@ on:
       next_version_minor:
         required: false
         type: string
+      client_sdk_ref:
+        description: "Ref del repo twinpad cuyo client-sdk se compila"
+        required: false
+        type: string
+        default: main
 
 env:
   VCPKG_ROOT: "${{github.workspace}}/dependencies/vcpkg"
@@ -36,6 +41,17 @@ jobs:
         submodules: "recursive"
         fetch-depth: 0
 
+    # El SDK compartido vive en el repo twinpad; sin él el configure falla
+    # (`src/Cafe/CMakeLists.txt` enlaza `twinpad-client`).
+    - name: "Checkout Twinpad client SDK"
+      uses: actions/checkout@v6
+      with:
+        repository: Kanin-020/twinpad
+        ref: ${{ inputs.client_sdk_ref || 'main' }}
+        path: twinpad-sdk
+        sparse-checkout: client-sdk
+        persist-credentials: false
+
     - name: Setup release mode parameters
       run: |
         echo "BUILD_MODE=release" >> $GITHUB_ENV
@@ -51,7 +67,7 @@ jobs:
     - name: "Install system dependencies"
       run: |
         sudo apt update -qq
-        sudo apt install -y autoconf autoconf-archive automake clang-15 cmake freeglut3-dev libgcrypt20-dev libglm-dev libgtk-3-dev libpulse-dev libsecret-1-dev libsystemd-dev libtool libudev-dev nasm ninja-build libbluetooth-dev libdrm-dev
+        sudo apt install -y autoconf autoconf-archive automake clang-15 cmake freeglut3-dev libgcrypt20-dev libglm-dev libgtk-3-dev libpulse-dev libsecret-1-dev libsystemd-dev libtool libudev-dev nasm ninja-build libbluetooth-dev libdrm-dev libopenh264-dev
 
     - name: "Bootstrap vcpkg"
       run: |
@@ -73,7 +89,7 @@ jobs:
         
     - name: "cmake"
       run: |
-        cmake -S . -B build ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DCMAKE_C_COMPILER=/usr/bin/clang-15 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-15 -G Ninja -DCMAKE_MAKE_PROGRAM=/usr/bin/ninja
+        cmake -S . -B build ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DCMAKE_C_COMPILER=/usr/bin/clang-15 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-15 -G Ninja -DCMAKE_MAKE_PROGRAM=/usr/bin/ninja -DTWINPAD_CLIENT_SDK_DIR="${GITHUB_WORKSPACE}/twinpad-sdk/client-sdk"
 
     - name: "Build Cemu"
       run: |
@@ -114,7 +130,7 @@ jobs:
     - name: "Install system dependencies"
       run: |
         sudo apt update -qq
-        sudo apt install -y clang-15 cmake freeglut3-dev libgcrypt20-dev libglm-dev libgtk-3-dev libpulse-dev libsecret-1-dev libsystemd-dev nasm ninja-build appstream libbluetooth-dev libva2 libva-drm2 libdrm2
+        sudo apt install -y clang-15 cmake freeglut3-dev libgcrypt20-dev libglm-dev libgtk-3-dev libpulse-dev libsecret-1-dev libsystemd-dev nasm ninja-build appstream libbluetooth-dev libva2 libva-drm2 libdrm2 libopenh264-6
 
     - name: "Build AppImage"
       run: |

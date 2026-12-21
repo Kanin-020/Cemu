@@ -44,11 +44,6 @@ public:
 	// Devuelve falso si la ventana no vence todavia este tick.
 	bool FlushIfDue(FlushResult& out);
 
-	// CR-147: descarta la ventana en curso y reinicia su reloj. Se llama al
-	// recrear el encoder (dimensiones, bitrate, preferencia HW o fallback) para
-	// que las etapas que acompana a `hw` describan solo el backend vigente.
-	void RestartWindow();
-
 private:
 	std::array<std::atomic<uint64_t>, static_cast<size_t>(TwinpadVideoMetricStage::COUNT)> m_stageCounts{};
 	std::array<std::atomic<uint64_t>, static_cast<size_t>(TwinpadVideoMetricStage::COUNT)> m_stageNanoseconds{};

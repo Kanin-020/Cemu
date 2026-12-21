@@ -362,11 +362,14 @@ uint16be* SwkbdGetInputFormString()
 	return swkbdInternalState->formStringBufferBE;
 }
 
-uint32 SwkbdIsDecideOkButton(uint8*)
+uint32 SwkbdIsDecideOkButton(uint8* outIsSelected)
 {
-	if (swkbdInternalState->decideButtonWasPressed)
-		return 1;
-	return 0;
+	const uint32 pressed = swkbdInternalState->decideButtonWasPressed ? 1 : 0;
+	// La API admite un bool* opcional donde se escribe el estado del botón.
+	// Smash 4 lo pasa y descarta el nombre si queda a cero.
+	if (outIsSelected)
+		*outIsSelected = (uint8)pressed;
+	return pressed;
 }
 
 typedef struct  

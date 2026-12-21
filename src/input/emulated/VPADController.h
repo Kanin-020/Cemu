@@ -57,6 +57,7 @@ public:
 	Type type() const override { return VPAD; }
 
 	void VPADRead(VPADStatus_t& status, const BtnRepeat& repeat);
+	bool uses_twinpad_direct() const;
 	static glm::vec3 map_twinpad_orientation(const TwinpadInputState& input);
 
 	void update() override;

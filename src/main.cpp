@@ -162,17 +162,15 @@ void CRCTest();
 void InputManager_twinpad_vpad_test();
 void TwinpadMotionMapper_test();
 void TwinpadMotionQueue_test();
+void TwinpadClient_input_snapshot_test(); // CR-106/CR-182 (TEST-0292)
+void VPADController_twinpad_scope_test(); // CR-187 (TEST-0293)
 void TwinpadGyroMonitor_test();
-void TwinpadClient_base64url_test();
 void TwinpadClient_camera_request_test();
+void TwinpadClient_announce_test(); // CR-178 (TEST-0289)
 void TwinpadClient_mic_test();
 void TwinpadClient_keyboard_test();
 void TwinpadAmiiboChannel_test();
-void TwinpadClient_h264_encoder_test();
-void TwinpadClient_hardware_encoder_test();
 void TwinpadClient_hud_line_test(); // CR-147 (TEST-0258)
-void TwinpadClient_drc_scale_test();
-void TwinpadClient_cadence_test();
 void TwinpadCameraDecoder_camera_frame_test();
 void VulkanRenderer_twinpad_readback_test();
 
@@ -186,17 +184,15 @@ void UnitTests()
 	InputManager_twinpad_vpad_test();
 	TwinpadMotionMapper_test();
 	TwinpadMotionQueue_test();
+	TwinpadClient_input_snapshot_test();
+	VPADController_twinpad_scope_test();
 	TwinpadGyroMonitor_test();
-	TwinpadClient_base64url_test();
 	TwinpadClient_camera_request_test();
+	TwinpadClient_announce_test();
 	TwinpadClient_mic_test();
 	TwinpadClient_keyboard_test();
 	TwinpadAmiiboChannel_test();
-	TwinpadClient_h264_encoder_test();
-	TwinpadClient_hardware_encoder_test();
 	TwinpadClient_hud_line_test();
-	TwinpadClient_drc_scale_test();
-	TwinpadClient_cadence_test();
 	TwinpadCameraDecoder_camera_frame_test();
 	VulkanRenderer_twinpad_readback_test();
 }

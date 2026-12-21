@@ -3,28 +3,16 @@ add_library(CemuCafe
   Account/AccountError.h
   Twinpad/Client/TwinpadClient.cpp
   Twinpad/Client/TwinpadClient.h
-  Twinpad/Client/TwinpadClientConnect.cpp
-  Twinpad/Client/TwinpadClientInputLoop.cpp
-  Twinpad/Client/TwinpadClientEncoder.cpp
-  Twinpad/Client/TwinpadClientPipeline.cpp
   Twinpad/Core/TwinpadTypes.h
-  Twinpad/Core/TwinpadTransport.h
-  Twinpad/Core/TwinpadTransport.cpp
   Twinpad/Video/TwinpadYuvConvert.h
   Twinpad/Video/TwinpadYuvConvert.cpp
-  Twinpad/Video/TwinpadH264.h
-  Twinpad/Video/TwinpadH264.cpp
-  Twinpad/Channels/TwinpadMicChannel.h
-  Twinpad/Channels/TwinpadMicChannel.cpp
-  Twinpad/Channels/TwinpadKeyboardChannel.h
-  Twinpad/Channels/TwinpadKeyboardChannel.cpp
   Twinpad/Channels/TwinpadAmiiboChannel.h
   Twinpad/Channels/TwinpadAmiiboChannel.cpp
   Twinpad/Core/TwinpadVideoMetrics.h
   Twinpad/Core/TwinpadVideoMetrics.cpp
   Twinpad/Video/TwinpadCameraDecoder.cpp
   Twinpad/Video/TwinpadCameraDecoder.h
-  Twinpad/Tests/Base64UrlTest.cpp
+  Twinpad/Tests/TwinpadClientTest.cpp
   Twinpad/Tests/GyroMonitorTest.cpp
   Twinpad/Tests/TwinpadMotionTest.cpp
   Twinpad/Tests/TwinpadAmiiboChannelTest.cpp
@@ -711,3 +699,21 @@ endif()
 if(WIN32)
 	target_link_libraries(CemuCafe PRIVATE iphlpapi)
 endif()
+
+# CR-182: el wire, el socket, el encoder y los canales media/audio viven en
+# `client-sdk`; Cemu aporta solo sus enganches (captura, mapeo, canales HLE).
+set(TWINPAD_CLIENT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../client-sdk"
+	CACHE PATH "SDK de integración Twinpad (CR-180/CR-182)")
+# La ruta por defecto solo vale con cemu dentro de twinpad/integrations/cemu.
+# Un checkout suelto (CI, release) pasa -DTWINPAD_CLIENT_SDK_DIR; sin SDK se
+# falla aquí con un mensaje claro en vez de un add_subdirectory críptico.
+if(NOT EXISTS "${TWINPAD_CLIENT_SDK_DIR}/CMakeLists.txt")
+	message(FATAL_ERROR
+		"No se encontró el SDK de Twinpad en '${TWINPAD_CLIENT_SDK_DIR}'.\n"
+		"Clona https://github.com/Kanin-020/twinpad y pasa "
+		"-DTWINPAD_CLIENT_SDK_DIR=<twinpad>/client-sdk, o deja Cemu en "
+		"twinpad/integrations/cemu (ruta por defecto).")
+endif()
+set(TWINPAD_CLIENT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${TWINPAD_CLIENT_SDK_DIR} ${CMAKE_BINARY_DIR}/twinpad-client-sdk)
+target_link_libraries(CemuCafe PRIVATE twinpad-client)

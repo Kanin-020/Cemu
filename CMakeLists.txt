@@ -162,9 +162,29 @@ find_package(zstd MODULE REQUIRED) # MODULE so that zstd::zstd is available
 find_package(OpenSSL COMPONENTS Crypto SSL REQUIRED)
 find_package(glm REQUIRED)
 find_package(fmt 12.1 REQUIRED)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(OpenH264 REQUIRED IMPORTED_TARGET openh264)
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil)
+if (WIN32)
+	# En Windows no se exige pkg-config: OpenH264 y FFmpeg vienen de vcpkg.
+	find_path(OPENH264_INCLUDE_DIR NAMES wels/codec_api.h REQUIRED)
+	find_library(OPENH264_LIBRARY NAMES openh264 wels REQUIRED)
+	add_library(CemuOpenH264::openh264 UNKNOWN IMPORTED)
+	set_target_properties(CemuOpenH264::openh264 PROPERTIES
+		IMPORTED_LOCATION "${OPENH264_LIBRARY}"
+		INTERFACE_INCLUDE_DIRECTORIES "${OPENH264_INCLUDE_DIR}")
+	set(TWINPAD_OPENH264_TARGET CemuOpenH264::openh264)
+
+	# El port de vcpkg de ffmpeg instala FindFFMPEG.cmake con sus dependencias.
+	find_package(FFMPEG REQUIRED)
+	add_library(CemuFFMPEG INTERFACE)
+	target_include_directories(CemuFFMPEG INTERFACE ${FFMPEG_INCLUDE_DIRS})
+	target_link_libraries(CemuFFMPEG INTERFACE ${FFMPEG_LIBRARIES})
+	set(TWINPAD_FFMPEG_TARGET CemuFFMPEG)
+else()
+	find_package(PkgConfig REQUIRED)
+	pkg_check_modules(OpenH264 REQUIRED IMPORTED_TARGET openh264)
+	pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil)
+	set(TWINPAD_OPENH264_TARGET PkgConfig::OpenH264)
+	set(TWINPAD_FFMPEG_TARGET PkgConfig::FFMPEG)
+endif()
 find_package(PNG REQUIRED)
 
 if(ENABLE_SDL)

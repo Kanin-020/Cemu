@@ -12,8 +12,8 @@ endif()
 
 if(MSVC)
 	add_compile_definitions(WIN32_LEAN_AND_MEAN CURL_STATICLIB)
-	# generate symbols for Release build
-	string(APPEND CMAKE_CXX_FLAGS_RELEASE " /Zi")
+	# generate symbols for Release build (/Z7 is cacheable with sccache)
+	string(APPEND CMAKE_CXX_FLAGS_RELEASE " /Z7")
 elseif(UNIX)
 	if(APPLE)
 		if (ENABLE_VULKAN)

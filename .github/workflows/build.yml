@@ -147,6 +147,8 @@ jobs:
 # CI de Windows del adaptador Twinpad (CR-220): build + instalador NSIS.
   build-windows:
     runs-on: windows-2022
+    env:
+      SCCACHE_GHA_ENABLED: "true"
     steps:
     - name: "Checkout repo"
       uses: actions/checkout@v6
@@ -181,6 +183,9 @@ jobs:
       with:
         cmake-version: '3.29.0'
 
+    - name: "Setup sccache"
+      uses: mozilla-actions/sccache-action@v0.0.11
+
     - name: "Bootstrap vcpkg"
       run: |
         ./dependencies/vcpkg/bootstrap-vcpkg.bat
@@ -205,12 +210,12 @@ jobs:
         cd build
         echo "[INFO] BUILD_FLAGS: ${{ env.BUILD_FLAGS }}"
         echo "[INFO] BUILD_MODE: ${{ env.BUILD_MODE }}"
-        cmake .. ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DVCPKG_INSTALL_OPTIONS="--clean-after-build" -DTWINPAD_CLIENT_SDK_DIR="${{ github.workspace }}/twinpad-sdk/client-sdk" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /PDBALTPATH:Cemu.pdb"
+        cmake .. ${{ env.BUILD_FLAGS }} -DCMAKE_BUILD_TYPE=${{ env.BUILD_MODE }} -DVCPKG_INSTALL_OPTIONS="--clean-after-build" -DTWINPAD_CLIENT_SDK_DIR="${{ github.workspace }}/twinpad-sdk/client-sdk" -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /PDBALTPATH:Cemu.pdb"
 
     - name: "Build Cemu"
       run: |
         cd build
-        cmake --build . --config ${{ env.BUILD_MODE }}
+        cmake --build . --config ${{ env.BUILD_MODE }} --parallel --target CemuBin
 
     - name: Prepare artifact
       run: |
